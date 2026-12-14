@@ -97,6 +97,7 @@ Use these names. Do not use a different name for the same thing.
 | model cache | A volume that the daemon mounts read-only in each sandbox. |
 | state file | The JSON file in which the daemon keeps its records. |
 | record | The data that the daemon keeps for one sandbox, one snapshot or one pool. The daemon keeps no record of a volume. |
+| mark | The identifier of one daemon. The daemon puts it in the label `boxfork.daemon` of each container and each volume that it makes. |
 | API key | The secret that a client sends with each request. |
 | sweep | The periodic work of the daemon: timeouts, idle connections, idle sandboxes. |
 | GPU allocator | The part of the daemon that gives each GPU to a maximum of one sandbox. |

@@ -29,6 +29,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | A call fails with `no sandbox with that id` | The timeout of the sandbox ended. The default timeout is 5 minutes. | [A sandbox disappeared](#a-sandbox-disappeared) |
 | `boxfork ls` shows the state `suspended` | The sandbox was idle for its idle time. | [A sandbox is suspended](#a-sandbox-is-suspended) |
 | `boxfork rmsnapshot` fails with `in use` in the message | Sandboxes or a pool use the snapshot. | [A snapshot cannot be deleted](#a-snapshot-cannot-be-deleted) |
+| A volume is not in `boxfork volumes` after an upgrade or a copy of the data directory, and `docker volume ls` shows it | A different daemon can own the volume, so this daemon does not. | [A volume is not in the list](#a-volume-is-not-in-the-list) |
 | **A client is refused** | | |
 | A client gets `send the API key as "Authorization: Bearer <key>"` (HTTP 401) | The client sends a key that is not the key of the daemon. | [The API answers 401](#the-api-answers-401) |
 | **The client on a Mac** | | |
@@ -127,7 +128,7 @@ If a check fails, it writes the reason and stops with the exit status 1.
 
 The service of the installer restarts the daemon 2 seconds after each failure (`Restart=on-failure`, `RestartSec=2`), so the journal can show the same error many times.
 
-**Caution:** Do not start a second daemon on the same engine. The two daemons share the volumes and the network `boxfork`.
+**Caution:** Give a second daemon on the same engine a data directory and an address of its own. The two daemons share the network `boxfork`.
 A daemon of 0.4.1 or earlier also removes the sandbox containers of the other daemon at its start.
 
 1. Read the error. For the service, run `journalctl -u boxfork`. For a daemon in a terminal, read the terminal.
@@ -648,6 +649,37 @@ The HTTP API gives the code `in_use` (HTTP 409).
 3. Run `boxfork rmsnapshot <snapshot>` again.
 
 The code is `DeleteSnapshot` in [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go).
+
+### A volume is not in the list
+
+A daemon lists, mounts and deletes only its own volumes. A request for a different volume gets `volume not found` (HTTP 404, `volume_not_found`).
+A volume of boxfork on Docker that no daemon lists comes from one of these:
+
+- a release of 0.4.1 or earlier, when no sandbox of the state file mounts the volume and no `--volume` names it
+- the data directory that this one is a copy of, for example before a restore
+- a state file that is gone, or a downgrade to 0.4.1 or earlier, because the daemon then has a new mark
+
+At each start, the daemon writes a warning for each volume of the first two kinds.
+The warning starts with `this daemon does not list, mount or delete a volume`, and its field `take_over` gives the flag.
+This command lists each volume of boxfork on Docker, with its mark and its name:
+
+```sh
+docker volume ls --filter label=boxfork.managed=true --format '{{.Name}}  {{.Label "boxfork.daemon"}}  {{.Label "boxfork.volume"}}'
+```
+
+A volume without a mark comes from 0.4.1 or earlier. `boxfork info` of each daemon gives its mark.
+
+**Caution:** Give a volume to a daemon only if no other daemon that runs uses it. Two daemons that own one volume can each delete it.
+
+1. Find the name of the volume on Docker in the warning or in the list, for example `boxfork-vol-models`.
+2. If the daemon has a volume with the same name and you do not need it, delete it with `boxfork rmvolume <name>`.
+3. Start the daemon one time with the flag `--adopt-volume boxfork-vol-models`. For the service, add the flag to `BOXFORK_EXTRA_ARGS` in `/etc/boxfork/boxfork.env` and run `sudo systemctl restart boxfork`.
+4. Run `boxfork volumes`. The volume is in the list, with its old name.
+5. Remove the flag from the settings. The state file keeps the volume.
+
+To delete a volume that no daemon uses, use `docker volume rm` with its name on Docker.
+
+The code is `adoptVolumes` and `adoptOne` in [internal/sandbox/volume.go](../internal/sandbox/volume.go).
 
 ## A client is refused
 

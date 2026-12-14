@@ -843,7 +843,7 @@ This table gives each limit of the manager. A limit with no constant name is a l
 | The state file is damaged at a start | The daemon does not start. |
 | The daemon stops during a create | The container has no record. The next `New` removes it. |
 | The daemon stops during a fork | The copies have `Fork` set. The first `Sweep` removes them. |
-| A second daemon with its own state file starts on the same engine | Its `New` leaves the containers of the first daemon, because they have the mark of the first daemon. It writes a warning for each one. |
+| A second daemon with its own state file starts on the same engine | Its `New` leaves the containers of the first daemon, because they have the mark of the first daemon. It writes a warning for each one. It does not own the volumes of the first daemon. |
 
 ## How to change it
 
@@ -944,5 +944,5 @@ The most important tests for this page:
 - The time of 139 ms for a create is from that test machine. Nobody measured it on a server that is not a nested virtual machine.
 - The unit tests do not cut the power during `save`. The atomic write depends on `Sync` and `rename` of the file system, and no test proves it.
 - `loadState` does not examine `version`. No test reads a state file from a different version of the format.
-- No test runs two daemons at the same time on one engine. A test starts a manager beside a container with the mark of another daemon. The code does not refuse the second daemon.
+- The unit tests run two managers on one test engine for the volumes, and [two-daemons.sh](../../scripts/proof/two-daemons.sh) runs two daemons on one Docker. The code does not refuse the second daemon.
 - No test measures how long `Sweep` waits when `Reconcile` is slow.

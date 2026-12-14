@@ -27,6 +27,7 @@ with Sandbox.create(volumes=["data:/data:ro"]) as sbx:
 - Sandboxes that mount the same volume share it. The volume is one directory, not one copy for each sandbox.
 - The copies of a fork mount the same volumes as the original.
 - A snapshot does not contain the data of a volume.
+- A volume belongs to the daemon that made it. A second daemon on the same Docker does not see it, and can have a volume with the same name.
 
 ## One model cache for every sandbox
 

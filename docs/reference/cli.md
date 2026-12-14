@@ -1171,6 +1171,9 @@ boxfork mkvolume <name>
 This command creates an empty volume and prints its name. With `--json`, it prints the volume object.
 A name has 1 to 63 characters: lower-case letters, digits, `.`, `_` and `-`. The first character is a letter or a digit.
 
+The volume belongs to the daemon. A different daemon on the same engine can have a volume with the same name.
+On Docker, the name of the volume is `boxfork-vol-<mark>-<name>`, and `boxfork info` gives the mark.
+
 ```sh
 $ boxfork mkvolume data
 data
@@ -1185,7 +1188,7 @@ sbx_k3v7q2mzj5xw4n6a
 boxfork volumes
 ```
 
-This command lists the volumes in the sequence of their names.
+This command lists the volumes of the daemon in the sequence of their names. It does not list a volume of a different daemon on the same engine.
 
 | Column | Meaning |
 |---|---|
@@ -1208,6 +1211,7 @@ boxfork rmvolume <volume>...
 
 This command deletes one or more volumes and all their contents. It prints the name of each deleted volume.
 The daemon refuses to delete a volume while a sandbox mounts it.
+For a volume of a different daemon, the daemon says `volume not found`, as for a volume that does not exist, and deletes nothing.
 If one volume fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh

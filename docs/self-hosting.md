@@ -105,7 +105,7 @@ The documentation gives no table of sizes for one machine. These items use the m
   The daemon keeps a maximum of 64 waiting sandboxes by default. See [performance.md](performance.md#memory).
 - **Images, snapshots and volumes.** They are in the storage of Docker. A snapshot is an image.
   A volume has no size limit, and the daemon sets no disk limit for a sandbox.
-  `docker volume inspect boxfork-vol-<name>` shows where Docker keeps a volume.
+  `docker volume ls --filter label=boxfork.volume=<name>` gives the name of a volume on Docker, and `docker volume inspect` with that name shows where Docker keeps it.
 - **Examples from the guides.** The AWS guide starts with a disk of 100 GB. The Google Cloud guide uses 100 GB for a CPU VM and 200 GB for a GPU VM.
   The k3s guide uses 4 CPUs, 16 GB of memory and 50 GB of disk for each machine.
 
@@ -168,7 +168,7 @@ The daemon reaches the helper in a sandbox only through the exec of Docker, and 
 | The data directory, with the API key | The daemon, at its first start | `sudo cat /var/lib/boxfork/api-key` |
 | The Docker network `boxfork`. A sandbox on it cannot reach a different sandbox. | The daemon | `docker network inspect boxfork` |
 | The firewall chain `BOXFORK-METADATA`, which the chain `DOCKER-USER` of Docker goes to. It keeps sandboxes from the metadata service of the cloud. The daemon sets it again each 30 seconds. | The daemon | `sudo iptables -S BOXFORK-METADATA` |
-| The containers `boxfork-<random characters>`, with the label `boxfork.id=<sandbox ID>`, the images `boxfork-snapshot:<ID>` and the volumes `boxfork-vol-<name>` | The daemon | `docker ps --filter label=boxfork.managed=true`, `docker images boxfork-snapshot`, `docker volume ls --filter label=boxfork.managed=true` |
+| The containers `boxfork-<random characters>`, with the label `boxfork.id=<sandbox ID>`, the images `boxfork-snapshot:<ID>` and the volumes `boxfork-vol-<mark>-<name>` | The daemon | `docker ps --filter label=boxfork.managed=true`, `docker images boxfork-snapshot`, `docker volume ls --filter label=boxfork.managed=true` |
 
 The functions `install_docker`, `install_gvisor`, `reload_docker`, `install_nvidia_toolkit` and `install_service` in [scripts/install.sh](../scripts/install.sh) make the changes of the installer.
 [What the engine holds](architecture.md#what-the-engine-holds) and [The cloud's metadata service](install.md#the-clouds-metadata-service) give the objects of the daemon.
@@ -402,7 +402,7 @@ It also has the flags that a host changes seldom: `--data-dir`, `--docker-host`,
 | The settings | `/etc/boxfork/boxfork.env` | Kept | Kept | |
 | Sandboxes, with their files and processes | Containers in Docker, with the label `boxfork.id=<sandbox ID>` | Kept. They continue to run. | Lost. Each sandbox ends. | `boxfork ls`, `docker ps --filter label=boxfork.id=<sandbox ID>` |
 | Snapshots | Images in Docker, with the name `boxfork-snapshot:<ID without snap_>` | Kept | Kept | `boxfork snapshots`, `docker images boxfork-snapshot` |
-| Volumes | Volumes in Docker, with the name `boxfork-vol-<name>` | Kept | Kept | `boxfork volumes`, `docker volume inspect boxfork-vol-<name>` |
+| Volumes | Volumes in Docker, with the name `boxfork-vol-<mark>-<name>` and the label `boxfork.daemon=<mark>`. A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>`. | Kept | Kept | `boxfork volumes`, `docker volume ls --filter label=boxfork.volume=<name>` |
 | Pools | Records in the state file | Kept | The record stays, and the daemon fills the pool again. | `boxfork pools` |
 
 [What a restart keeps](reference/configuration.md#what-a-restart-keeps) and [What the daemon does at its start](architecture.md#what-the-daemon-does-at-its-start) give the rules.
@@ -452,6 +452,9 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.
 - The daemon replaces the waiting sandboxes of the pools, because the build changed.
 - The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
+- An upgrade from 0.4.1 or earlier keeps each volume and its data. The daemon owns each volume that a sandbox of its state file mounts or that `--volume` names.
+  It does not list a different volume of 0.4.1, because a different daemon can own it. Its log names each such volume with the flag that gives it to the daemon.
+  See [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list).
 
 [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
 
@@ -466,6 +469,8 @@ At its start, it also does these things:
   That start leaves the containers with the old mark that no record has, and you must remove them.
 - It names each new container `boxfork-<sandbox ID>` again, so the name server of Docker gives these IDs to a trusted sandbox.
   The next start of a later build gives these containers new names.
+- It does not see a volume that a later build made, because the name of such a volume holds a mark. A sandbox that mounts such a volume does not start.
+  The volumes of 0.4.1 keep their names and work. After the next upgrade, give the volumes of the old mark to the daemon with `--adopt-volume`.
 
 Thus a downgrade loses the sandboxes of each other daemon on the engine. Before the downgrade, list the containers as [The containers of the sandboxes](troubleshooting.md#the-containers-of-the-sandboxes) shows.
 
@@ -509,7 +514,26 @@ The daemon has no route for metrics and no dashboard.
   `--volume models:/models:ro` gives each sandbox one shared, read-only directory, for example for model weights.
   `boxfork volumes` lists the volumes. See [Volumes](guide.md#volumes) and [One shared directory for all sandboxes](install.md#one-shared-directory-for-all-sandboxes).
 
-A volume has no size limit. `docker volume inspect boxfork-vol-<name>` shows where Docker keeps it, so you know which disk to examine.
+A volume has no size limit. `docker volume ls --filter label=boxfork.volume=<name>` gives its name on Docker, and `docker volume inspect` with that name shows where Docker keeps it. Then you know which disk to examine.
+
+### Two daemons on one Docker
+
+One Docker can serve two daemons, each with a data directory of its own and a port of its own.
+Each daemon has a mark, and it puts the mark on each container and each volume that it makes. `boxfork info` gives the mark.
+This table gives what the two daemons keep apart on Docker, and what they share:
+
+| Thing on Docker | Kept apart | What you must know |
+|---|---|---|
+| The containers of the sandboxes and of the pools, and the trial containers | Yes. A start removes only the containers with the mark of its daemon. | A daemon of 0.4.1 or earlier removes the containers of the other daemon at its start. |
+| Volumes | Yes. A daemon lists, mounts and deletes only its own volumes. For a volume of the other daemon, it gives the answer for a volume that does not exist: `404 volume_not_found`. | Each daemon can have a volume with the same name. The name on Docker is `boxfork-vol-<mark>-<name>`. |
+| Snapshots, also the snapshots that `boxfork run` keeps | Yes. A daemon lists, uses and deletes only the snapshots of its state file. It refuses a create from the image of a snapshot. | A user of Docker can read the image of each snapshot. |
+| The network `boxfork` | No. The sandboxes of both daemons are on it. A sandbox cannot reach a different sandbox. | The name server of Docker gives the names and addresses of the containers of both daemons to a trusted sandbox, and to a sandbox of `--isolation container`. |
+| The firewall chain `BOXFORK-METADATA` | No. | Give both daemons the same `--block-metadata`. A daemon with `--block-metadata off` removes the rules at its start. The other daemon sets them again within 30 seconds. |
+| The images that Docker pulled | No. | No daemon removes them. |
+
+**Caution:** Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own and does not touch the volumes of the original. But it holds the sandboxes and the snapshots of before the copy, and two daemons then use them.
+
+The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does each of these checks on one Docker. [Decision 44](decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 ### A GPU machine
 
@@ -574,9 +598,8 @@ These items come from that page and from [install.md](install.md). Each item giv
 - **Make a machine image only after you delete the key.** An image of the machine contains the API key.
   Before you make the image, run `sudo systemctl stop boxfork` and `sudo rm /var/lib/boxfork/api-key`.
   Each new machine then writes its own key. See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
-- **Run one daemon for each Docker.** A second daemon does not remove the containers of the first one, but the two daemons share the volumes and the network `boxfork`.
-  Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own, but the two daemons then hold the same sandboxes of before the copy.
-  A daemon of 0.4.1 or earlier removes the sandboxes of the other daemon at its start.
+- **Give each daemon on one Docker a data directory and a port of its own.** A daemon keeps to its containers, volumes and snapshots, but the daemons share the network `boxfork`.
+  See [Two daemons on one Docker](#two-daemons-on-one-docker). Do not run a daemon of 0.4.1 or earlier beside a different daemon: it removes the sandboxes of the other daemon at its start.
   `docker ps -a --filter label=boxfork.managed=true` shows each container that a daemon made.
 - **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.
   See [What a sandbox can reach](guide.md#what-a-sandbox-can-reach).
@@ -666,6 +689,7 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
   The upgrade, HTTPS, the first-boot script and the container image ran on arm64 only. See [What we tested](install.md#what-we-tested).
 - Nobody ran the AWS guide on a real account.
 - Nobody tested a move of a machine, with its snapshots and volumes, to a different machine.
+- The script [two-daemons.sh](../scripts/proof/two-daemons.sh) ran two daemons and a copy of a data directory on one Docker with gVisor, on arm64 only. Nobody ran two daemons on Podman, with GPUs, or with the service of the installer.
 - `--isolation process` ran in a container with the default rights of Docker, on one arm64 machine with kernel 7.1.8.
 - On 11 December 2026, release 0.4.0 ran in a GPU container that Runpod rents, on x86_64 with kernel 6.8 and Landlock ABI 4 ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
   Its proof passed 232 of 233 checks.

@@ -9,8 +9,9 @@ The engine side is in [internal/engine/docker.go](../../internal/engine/docker.g
 
 ## In short
 
-- A volume is an engine volume with the name `boxfork-vol-<name>` and the two labels `boxfork.managed=true` and `boxfork.volume=<name>`. The daemon examines all three each time.
-- The daemon keeps no record of a volume, so a lost state file loses no volume.
+- A volume is an engine volume with the name `boxfork-vol-<mark>-<name>` and the labels `boxfork.managed=true`, `boxfork.volume=<name>` and `boxfork.daemon=<mark>`. The daemon examines the name and the labels each time.
+- A daemon owns only its own volumes: those with its mark, and those that its state file names in `adopted_volumes`. It does not list, mount or delete a volume of a different daemon on the same engine.
+- The daemon keeps no record of a volume that it made, so a lost state file loses no volume. The state file keeps only the engine names of the volumes without its mark that it owns.
 - The daemon gives the engine only the name of a volume, never a path of the host.
 - The daemon deletes a volume only when a client asks, and never while a sandbox mounts it.
 - The model cache is a default volume that each sandbox mounts read-only, so model files are on the host only one time.
@@ -23,33 +24,43 @@ A sandbox mounts a volume at a path, and what it writes there stays for the next
 
 The design has three decisions:
 
-- **The engine keeps the volumes.** The daemon keeps no list of volumes and no record for a volume.
+- **The engine keeps the volumes.** The daemon keeps no list of volumes and no record for a volume that it made. The label `boxfork.daemon` on the volume says which daemon owns it.
   The cost: each list and each lookup is an engine call. The benefit: a lost state file loses no volume.
 - **A volume is never a path on the host.** The daemon gives the engine the name of a volume, never a directory of the host.
   A client cannot use a mount to reach a file of the host.
-- **Only volumes that boxfork made are visible.** The daemon does not list, mount or delete a volume that a different program made.
+- **Only the volumes of the daemon are visible.** The daemon does not list, mount or delete a volume that a different program or a different daemon made.
+  [Decision 44](../decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 A volume has no size limit. The engine stores it on the disk of the host.
 
 ## What a volume is on the engine
 
-One boxfork volume is one engine volume with a fixed name and two labels.
+One boxfork volume is one engine volume with a fixed name and three labels.
 
 | Property | Value | Constant |
 |---|---|---|
-| Engine name | `boxfork-vol-<name>` | `volumePrefix` |
+| Engine name | `boxfork-vol-<mark>-<name>` | `volumePrefix`, `newEngineName` |
 | Label | `boxfork.managed=true` | `LabelManaged` |
 | Label | `boxfork.volume=<name>` | `LabelVolume` |
+| Label | `boxfork.daemon=<mark>` | `LabelDaemon` |
 
 The prefix keeps the volumes of boxfork apart from the other volumes on the machine.
-The labels prove that boxfork made the volume. The daemon examines all three properties each time.
+The mark in the name lets two daemons of one engine each have a volume with the same name.
+The labels prove that boxfork made the volume, and which daemon made it.
 
-Two functions do this check:
+The daemon finds the engine name of its volume with `engineName`:
 
-- `engineVolume` looks up one volume by name. It returns `ErrVolumeNotFound` if the engine has no such volume.
-  It returns the same error if the label `boxfork.managed` is not `true` or the label `boxfork.volume` is not the name.
-- `ownVolumes` lists the volumes. It asks the engine for the volumes with the label `boxfork.managed=true`.
-  Then it does the check again for each volume: the label, a valid name in `boxfork.volume`, and the engine name `boxfork-vol-<name>`.
+- If the state file names the volume in `adopted_volumes`, the engine name is the one there. Such a volume has no mark of the daemon: a volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no label `boxfork.daemon`.
+- Else the engine name is the one that `newEngineName` gives.
+
+`mine` then decides if a volume of the engine is the volume of the daemon. The engine name, `boxfork.managed=true` and `boxfork.volume` must be correct.
+The label `boxfork.daemon` must be the mark of the daemon, except for a volume in `adopted_volumes` and on an engine with `PrivateVolumes`.
+
+Two functions use this check:
+
+- `engineVolume` looks up one volume by name. It returns `ErrVolumeNotFound` if the engine has no such volume, or if the volume is not the volume of the daemon.
+  A volume of a different daemon thus gets the same error, with the same message, as a volume that does not exist.
+- `ownVolumes` lists the volumes. It asks the engine for the volumes with the label `boxfork.managed=true` (`boxforkVolumes`), and keeps each one that `mine` accepts.
 
 `ownVolumes` does not trust the filter of the engine. `Docker.Volumes` also examines the label of each volume that the engine returns.
 
@@ -62,7 +73,35 @@ Two functions do this check:
 | `engine.Mount` | `Volume`, `Path`, `ReadOnly` | The mount as the engine gets it. `Volume` is the engine name. |
 | `engine.Volume` | `Name`, `Labels`, `CreatedAt` | A volume as the engine reports it. |
 
-There is no `volRecord`. The fields `volMu`, `volPending` and `volDeleting` of `Manager` are the only volume data in the memory of the daemon.
+There is no `volRecord`. The fields `volMu`, `volPending`, `volDeleting` and `adopted` of `Manager` are the only volume data in the memory of the daemon.
+`adopted` is the field `adopted_volumes` of the state file. `m.mu` protects it.
+
+## The volumes of an earlier build, and of a copy
+
+An engine cannot change the labels of a volume after its create. Thus a volume of 0.4.1 or earlier keeps its name `boxfork-vol-<name>` and has no mark.
+`adoptVolumes` runs in `New` before the records and before `ensureDefaultVolumes`:
+
+1. If the state file has the version `1`, an earlier build wrote it. The daemon owns each volume without a mark that a record of the state file mounts or that `--volume` names.
+   It adds each one to `adopted`. It also uses the records that the start drops later, because their container is gone.
+2. For each name of `--adopt-volume` (`Config.AdoptVolumes`), `adoptOne` adds the volume to `adopted`.
+   It refuses a volume that is not one of boxfork's. It also refuses a second volume with a name that the daemon has. A refusal is a warning, and the daemon starts.
+3. The daemon writes a warning for each other volume of boxfork without a mark. It also writes one for each volume with the mark of the original of a copied data directory.
+   The field `take_over` of the warning gives the flag.
+
+The state file then has the version `2`, and the next start does step 1 no more.
+`settleMark` empties `adopted_volumes` when it finds a copy of the data directory: the copy owns no volume of the original.
+`DeleteVolume` removes the name from `adopted`. `createVolume` removes a name from `adopted` when the engine has no such volume any more.
+
+### Engines with private volumes
+
+The process engine keeps a volume as a directory in the data directory of its daemon. The API service on Kubernetes reads only the claims of its release.
+Both have the method `PrivateVolumes` of `engine.PrivateVolumes`. On such an engine:
+
+- the engine name stays `boxfork-vol-<name>`
+- the volume gets the label `boxfork.daemon`, but `mine` does not examine it
+- `adoptVolumes` does nothing
+
+Thus a copy of a data directory of the process mode keeps its volumes: they are directories in the copy.
 
 ## Rules for names and paths
 
@@ -205,7 +244,7 @@ After step 6 the record itself protects the volume.
 The reason is the behavior of an engine. An engine that must mount a volume that it does not have makes an empty volume with that name.
 It reports no error. The sandbox then finds an empty directory where its data was.
 
-`engineMounts` returns one `engine.Mount` for each mount, with the engine name `boxfork-vol-<name>`.
+`engineMounts` returns one `engine.Mount` for each mount, with the engine name that `engineVolume` found.
 
 ### What the engine gets
 
@@ -214,7 +253,7 @@ It reports no error. The sandbox then finds an empty directory where its data wa
 | Key | Value | Reason |
 |---|---|---|
 | `Type` | `volume` | Never `bind`. The source is the name of a volume and cannot be a path of the host. |
-| `Source` | `boxfork-vol-<name>` | |
+| `Source` | The engine name, for example `boxfork-vol-<mark>-<name>` | |
 | `Target` | The path in the sandbox | |
 | `ReadOnly` | From `Mount.ReadOnly` | |
 | `VolumeOptions.NoCopy` | `true` | The engine does not copy the files of the image at that path into the volume. A volume contains only what a sandbox wrote. |
@@ -375,6 +414,8 @@ One of the two always sees the other.
 | The name exists | `ExistsError` | 409 `already_exists` |
 | A sandbox names a volume that does not exist | `ErrVolumeNotFound` from `engineMounts`. No container stays. | 404 `volume_not_found` |
 | A sandbox names a volume that a different program made | `ErrVolumeNotFound` | 404 `volume_not_found` |
+| A sandbox names, or a client deletes, a volume of a different daemon | `ErrVolumeNotFound`, with the message for a volume that does not exist | 404 `volume_not_found` |
+| `--adopt-volume` names a volume that is not there, that is not one of boxfork's, or with a name that the daemon has | A warning. The daemon starts. | |
 | A delete of a volume that a sandbox mounts | `InUseError` | 409 `in_use` |
 | A delete of a default volume | `InUseError` | 409 `in_use` |
 | A delete of a volume that a leftover container holds | `InUseError` | 409 `in_use` |
@@ -387,15 +428,17 @@ One of the two always sees the other.
 
 1. The daemon gives the engine only the name of a volume, never a path of the host. The mount type is always `volume`.
 2. Each engine name of a volume starts with `boxfork-vol-` and comes from a name that matches `volumeName`.
-3. The daemon lists, mounts and deletes only a volume with the correct name and both labels.
-4. `boot` looks up each volume before `Engine.Create`. The engine never makes a volume silently.
-5. The daemon does not delete a volume while a record in `boxes` names it or `volPending` counts it.
-6. The daemon deletes a volume only on a `DeleteVolume` call from a client.
-7. `holdVolumes` and `releaseVolumes` always come in pairs.
-8. The mounts in a record are sorted by path, and no two mounts have the same path.
-9. A copy of a fork mounts exactly the volumes of its original.
-10. No function calls the engine while it holds `m.mu`. `volMu` can be held during an engine call.
-11. Take `volMu` before `m.mu`, never in the opposite sequence.
+3. The daemon lists, mounts and deletes only its own volumes. Such a volume has the correct name and the labels, and its mark or a name in `adopted`.
+4. A daemon owns at most one volume for each name. `createVolume` and `adoptOne` refuse a second one.
+5. No route of the API gives a daemon a volume without its mark. Only `--adopt-volume` and the state file of an earlier build do.
+6. `boot` looks up each volume before `Engine.Create`. The engine never makes a volume silently.
+7. The daemon does not delete a volume while a record in `boxes` names it or `volPending` counts it.
+8. The daemon deletes a volume only on a `DeleteVolume` call from a client.
+9. `holdVolumes` and `releaseVolumes` always come in pairs.
+10. The mounts in a record are sorted by path, and no two mounts have the same path.
+11. A copy of a fork mounts exactly the volumes of its original.
+12. No function calls the engine while it holds `m.mu`. `volMu` can be held during an engine call.
+13. Take `volMu` before `m.mu`, never in the opposite sequence.
 
 ## How to change it
 
@@ -447,6 +490,7 @@ The test engine answers `guest own` itself. It does not change the owner of a re
 | File | Content |
 |---|---|
 | [internal/sandbox/volume_test.go](../../internal/sandbox/volume_test.go) | The main tests of volumes |
+| [internal/sandbox/owners_test.go](../../internal/sandbox/owners_test.go) | Two daemons on one engine, the volumes of an earlier build, a copy of a data directory, `--adopt-volume`, engines with private volumes |
 | [internal/sandbox/review5_test.go](../../internal/sandbox/review5_test.go) | `giveVolumes`, the mounts of a copy, hidden sandboxes in a delete |
 | [internal/sandbox/faults_test.go](../../internal/sandbox/faults_test.go) | `TestAnImageThatKeepsFilesInAVolume` |
 | [internal/sandbox/pool_test.go](../../internal/sandbox/pool_test.go) | `TestWaitingSandboxesWithoutTheHostsSharedVolumesAreReplaced` |
@@ -461,6 +505,10 @@ The most important tests:
 | Test | What it proves |
 |---|---|
 | `TestAVolumeOutlivesItsSandboxes` | The engine name and labels, the files stay after a kill, the mounts stay after a restart. |
+| `TestADaemonKeepsToItsOwnVolumes` | A second daemon does not list, mount or delete the volume of the first, and gets the answer for a volume that does not exist. Each daemon has a volume with the same name. |
+| `TestAnUpgradeTakesOverTheVolumesThatItsStateNames` | The take-over of the volumes of an earlier build that a record or `--volume` names, the warning for the others, `--adopt-volume` and its refusals. |
+| `TestACopyOfADataFolderLeavesTheVolumesOfTheOriginal` | A copy does not list, mount or delete a volume of the original, and takes it over only with `--adopt-volume`. |
+| `TestTheVolumesOfAPrivateEngineStayWithTheirDataFolder` | On an engine with `PrivateVolumes`, a copy of the data directory keeps its volumes. |
 | `TestVolumeNamesAndMountPathsAreChecked` | Each rule of `volumeName` and `checkMounts`. |
 | `TestOnlyBoxforksOwnVolumesCanBeMounted` | `engineVolume` and `ownVolumes` refuse the volumes of other programs, also with an engine that ignores the filter. |
 | `TestAVolumeInUseIsNotDeleted` | `DeleteVolume` refuses while a sandbox, also a paused one, mounts the volume. |
@@ -497,5 +545,7 @@ The most important tests:
 - No unit test changes the owner of a real directory. `own_test.go` tests the decision of the helper with a prepared system.
 - No test shows what a real engine does with `NoCopy`, with a mount in a mount, or with `v=true` at a removal. The tests of `docker.go` examine only the requests that the daemon sends.
 - No test shows the behavior of volumes on Podman. Under gVisor, CI runs section 7 of `journey.sh`.
+- The script [two-daemons.sh](../../scripts/proof/two-daemons.sh) ran two daemons and a copy of a data directory on one Docker with gVisor, on arm64.
+  The script [upgrade.sh](../../scripts/proof/upgrade.sh) ran an upgrade from 0.4.1 with five volumes there. Nobody ran two daemons on Podman, or a take-over on Kubernetes.
 - CI runs section 7 of `journey.sh` on x86_64. Nobody ran a volume in a GPU sandbox, or on a real AWS or Google Cloud account.
 - The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.

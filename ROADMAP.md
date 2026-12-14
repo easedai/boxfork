@@ -144,7 +144,7 @@ These items make the project easy to contribute to and safe to publish.
 
 | Item | State |
 |---|---|
-| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open. On branch `fix/container-names`, not released: a start removes only the containers with the mark of its daemon, so a second daemon leaves the containers of the first one ([decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)). The two daemons still share the volumes and the network. |
+| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open. Not released: a start removes only the containers with the mark of its daemon, so a second daemon leaves the containers of the first one ([decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)). On branch `fix/volumes-per-daemon`: a daemon lists, mounts and deletes only its own volumes, and an upgrade from 0.4.1 keeps each volume ([decision 44](docs/decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark)). `two-daemons.sh` and `upgrade.sh` ran on Docker with gVisor. The two daemons still share the network. |
 | A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/boxfork/issues/33)) | Open |
 | Give a volume a size limit ([#34](https://github.com/mvplab-ai/boxfork/issues/34)) | Open |
 | A kill of a sandbox fails while the daemon saves a snapshot of it ([#143](https://github.com/mvplab-ai/boxfork/issues/143)) | Open |
@@ -248,7 +248,7 @@ None of these has a date. Some are a stage of their own. Each of the others wait
 
 ## Limits of the current build
 
-- Run one daemon for one engine. A second daemon removes the sandboxes of the first when it starts.
+- Two daemons on one engine share the network `boxfork`. A daemon of 0.4.1 or earlier removes the sandboxes of a second daemon when it starts.
 - A sandbox can reach services that listen on the Docker host.
 - The design assumes that the machine has no local users that you do not trust.
 - A snapshot keeps files. It does not keep processes or memory.

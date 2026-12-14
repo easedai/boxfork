@@ -26,10 +26,29 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
   [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
   [Decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
+- A volume belongs to the daemon that made it ([#32](https://github.com/mvplab-ai/boxfork/issues/32)). A daemon lists, mounts and deletes only its own volumes.
+  For a volume of a different daemon on the same engine, it answers `404 volume_not_found`, as for a volume that does not exist.
+  Before, a second daemon listed the volume of the first one, and `boxfork rmvolume` deleted it with its data.
+
+  A new volume has the mark of its daemon in the label `boxfork.daemon` and in its name on Docker: `boxfork-vol-<mark>-<name>`. Thus two daemons can each have a volume with the same name.
+  **Change your scripts:** find a volume on Docker with `docker volume ls --filter label=boxfork.volume=<name>`, not by the name `boxfork-vol-<name>`.
+
+  **What you must do after an upgrade from 0.4.1 or earlier:** read the log of the first start.
+  The daemon owns each volume of 0.4.1 that a sandbox of its state file mounts or that `--volume` names. Such a volume keeps its name and its data.
+
+  The daemon does not list a different volume of 0.4.1, because a different daemon can own it. The log names each one, with the flag that gives it to the daemon: `--adopt-volume boxfork-vol-<name>`.
+  Give that flag one time for each volume that is yours. Do not make a volume with the same name before that.
+  [A volume is not in the list](docs/troubleshooting.md#a-volume-is-not-in-the-list) gives the steps.
+
+  A copy of a data directory owns no volume of the original. A restored daemon takes over the volumes of the original with the same flag.
+  A daemon of 0.4.1 or earlier does not see the volumes that this build makes. The process isolation mode and Kubernetes keep the names of their volumes.
+  [Decision 44](docs/decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 ### Added
 
 - The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
+- The flag `--adopt-volume <name on Docker>` of `boxfork serve`. With it, the daemon owns a volume without its mark from that start on.
+  Examples are a volume of 0.4.1 or earlier and a volume of the original of a copied data directory.
 
 - HTTPS for a domain with one option of the installer: `install.sh --tls-domain box.example.com` ([#63](https://github.com/mvplab-ai/boxfork/issues/63)).
   The installer installs certbot of the distribution, gets a certificate through port 80 and turns on `certbot.timer`, which renews it.

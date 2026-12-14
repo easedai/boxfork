@@ -275,7 +275,7 @@ The driver only sends them and reads them.
 | Label with the GPU identifiers, or empty | `boxfork.gpus` | `LabelGPUs` |
 | Label on each volume | `boxfork.volume` | `LabelVolume` |
 | Container name | `boxfork-<16 random characters>`, which holds no ID of a sandbox | `containerName`, in `Manager.boot` |
-| Volume name | `boxfork-vol-<name>` | `volumePrefix` |
+| Volume name | `boxfork-vol-<mark>-<name>` on Docker, `boxfork-vol-<name>` on an engine with `PrivateVolumes` | `volumePrefix`, `newEngineName` |
 | Network name | `boxfork` | `NetworkName` |
 
 `Docker.List` and `Docker.Volumes` send a label filter to the engine.
@@ -526,4 +526,4 @@ Thus they do not prove a new backend.
 - `Info.CDIDevices` and `Info.DefaultRuntime` have values, but no code of the daemon reads them.
 - The driver keeps a maximum of 16 KiB of error text for each exec.
 - `Docker.CopyIn` holds the full archive in memory. It is made for the helper, not for large files.
-- One daemon for one engine: a second daemon removes the containers of the first when it starts.
+- A daemon of 0.4.1 or earlier removes the containers of a second daemon on the same engine when it starts. A daemon of a later build removes only the containers with its mark, and owns only the volumes with its mark.

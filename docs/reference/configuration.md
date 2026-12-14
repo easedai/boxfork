@@ -53,6 +53,7 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 | `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. `0` means that the daemon keeps none. Waiting sandboxes do not count for `--max-sandboxes`. |
 | `--connection-idle <duration>` | `1m` | The time that the daemon keeps the kept connection of a sandbox open after its last command. `0` gives each command its own connection. |
 | `--volume name:/path[:ro]` | none | A volume that the daemon mounts in each new sandbox. `:ro` mounts it read-only. The daemon creates the volume if it does not exist. You can give this flag more than one time. |
+| `--adopt-volume <name on the engine>` | none | A volume of boxfork without the mark of this daemon that the daemon owns from this start: a volume of 0.4.1 or earlier, or a volume of the original of a copied data directory. Give the name that `docker volume ls` shows, for example `boxfork-vol-models`. The state file keeps it, so you give the flag one time. You can give this flag more than one time. See [Volumes of a daemon](#volumes-of-a-daemon). |
 | `--dns <ip>` | The name servers that the engine uses | A name server for sandboxes, as an IP address. You can give this flag more than one time. |
 | `--block-metadata <mode>` | `auto` | `auto`, `require` or `off`. See [Metadata service of the cloud](#metadata-service-of-the-cloud). |
 
@@ -132,15 +133,33 @@ The daemon makes these objects in the engine:
 
 | Object | Name in the engine |
 |---|---|
-| The container of a sandbox | `boxfork-` and the sandbox identifier |
+| The container of a sandbox | `boxfork-` and 16 random characters |
 | The image of a snapshot | `boxfork-snapshot:` and the snapshot identifier without `snap_` |
-| A volume | `boxfork-vol-` and the name of the volume |
+| A volume | `boxfork-vol-`, the mark of the daemon, `-` and the name of the volume |
 | The network of the sandboxes | `boxfork` |
 
 The daemon puts the label `boxfork.managed=true` on each container and each volume that it makes.
+It also puts its mark in the label `boxfork.daemon` of each one.
 
-**Caution:** Use one daemon for one engine. Two daemons on one engine share the volumes and the network `boxfork`.
+**Caution:** Give each daemon on one engine a data directory of its own. The daemons share the network `boxfork`.
 At start, a daemon removes each sandbox container with its own mark that is not in its state file. A daemon of 0.4.1 or earlier removes such containers without a mark, also those of a different daemon.
+
+### Volumes of a daemon
+
+A daemon lists, mounts and deletes only its own volumes. A volume that the daemon makes has the name `boxfork-vol-<mark>-<name>` on Docker and the label `boxfork.daemon=<mark>`.
+Thus two daemons on one engine can each have a volume with the same name. A request for a volume of a different daemon gets `404 volume_not_found`, as for a volume that does not exist.
+
+A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. At the first start on a state file of 0.4.1 or earlier, the daemon owns each such volume that these name:
+
+- a record of the state file, that is a sandbox that mounts the volume
+- a flag `--volume`
+
+The daemon does not own a different volume without a mark, because a different daemon can own it. It writes a warning at each start, with the name of the volume and the flag `--adopt-volume` that gives it to the daemon.
+A copy of a data directory owns no volume of the original. Its log names each volume with the mark of the original in the same way.
+
+In the process isolation mode and on Kubernetes, a volume keeps the name `boxfork-vol-<name>`. The folder of the engine of the process mode is in the data directory.
+The API service on Kubernetes reads only the claims of its release.
+Thus a daemon on these engines owns each volume of boxfork that it finds. See [decision 44](../decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark).
 
 ## Isolation
 
@@ -344,7 +363,11 @@ The clients on the same machine read this file. See [cli.md](cli.md).
 
 | Field | Contents |
 |---|---|
-| `version` | The format number. It is `1`. |
+| `version` | The format number. It is `2`. Each release up to 0.4.1 wrote `1`. |
+| `daemon` | The mark of the daemon. It is in the label `boxfork.daemon` of each container and each volume that the daemon makes. |
+| `folder` | The identity of the data directory. A different identity at a start shows a copy of the directory. |
+| `copied_from` | The mark of the data directory that this one is a copy of. Absent for a directory that is not a copy. |
+| `adopted_volumes` | The volumes without the mark of the daemon that the daemon owns, by name, with the name of each one on the engine. Absent when empty. See [Volumes of a daemon](#volumes-of-a-daemon). |
 | `sandboxes` | One record for each sandbox. This includes the waiting sandboxes of the pools. |
 | `snapshots` | One record for each snapshot. Absent when empty. |
 | `pools` | One record for each pool. Absent when empty. |
@@ -367,7 +390,9 @@ The state file does not contain the environment variables of a sandbox, because 
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "daemon": "t22ds6k7wiivvxzz",
+  "folder": "8a3f0c11d2e94b77-131074",
   "sandboxes": [
     {
       "id": "sbx_k3v7q2mzj5xw4n6a",

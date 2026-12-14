@@ -1804,7 +1804,9 @@ curl -X POST http://127.0.0.1:7070/v1/volumes \
 ### `GET /v1/volumes`
 
 This route lists the volumes in the sequence of their names. Status: 200.
-The list shows only the volumes that boxfork made.
+The list shows only the volumes of this daemon. A volume of a different daemon on the same engine is not in it.
+A volume of 0.4.1 or earlier is in it only when the daemon owns it.
+[configuration.md](configuration.md#volumes-of-a-daemon) gives which volumes a daemon owns.
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/volumes
@@ -1826,7 +1828,7 @@ This route deletes a volume and all its contents.
 | Status | Code | Cause |
 |---|---|---|
 | 204 | | The volume is gone. The answer has no body. |
-| 404 | `volume_not_found` | No volume has that name. |
+| 404 | `volume_not_found` | This daemon has no volume with that name. A volume of a different daemon gets the same answer, with the same message. |
 | 409 | `in_use` | A sandbox mounts the volume, or the volume is a default volume of the daemon. A suspended sandbox also counts. |
 
 ```sh

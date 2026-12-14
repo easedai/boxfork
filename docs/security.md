@@ -1042,8 +1042,11 @@ Landlock holds a sandbox to the device files of its GPUs, and [The GPUs of a san
 A volume stays when a sandbox goes, so its data can go from one sandbox to the next.
 [internal/sandbox/volume.go](../internal/sandbox/volume.go) has the rules that limit volumes:
 
-- A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on the engine is `boxfork-vol-<name>`.
-- The daemon uses and deletes only volumes that have its labels and the correct name. It does not touch other volumes of the engine.
+- A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on Docker is `boxfork-vol-<mark>-<name>`, with the mark of the daemon.
+- The daemon uses and deletes only its own volumes. These are the volumes with its labels, its mark and the correct name, and the volumes in `adopted_volumes` of its state file.
+  It does not touch other volumes of the engine.
+- A request for a volume of a different daemon gets `404 volume_not_found`, with the message for a volume that does not exist. Thus a client of one daemon cannot find out the names of the volumes of a different daemon.
+- Only the administrator gives a daemon a volume without its mark, with the flag `--adopt-volume` of `boxfork serve`. No route of the API does it.
 - A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.boxfork`, `/proc`, `/sys` or `/dev`.
 - A sandbox mounts a maximum of 16 volumes.
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
@@ -1462,8 +1465,11 @@ This list is as important as the lists above: each item is a gap that boxfork do
   Such a client needs no API key.
 - **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
 - **Two daemons on one engine.** The second daemon does not remove the containers of the first one, because they have the mark of the first daemon.
-  The two daemons still share the volumes and the network `boxfork`, and no code refuses the second daemon.
+  It does not list, mount or delete a volume or a snapshot of the first daemon.
+  The two daemons still share the network `boxfork`, the firewall chain `BOXFORK-METADATA` and the pulled images, and no code refuses the second daemon.
   A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
+- **A volume of 0.4.1 or earlier that no record names.** No daemon lists it after the upgrade, and its data stays. The administrator gives it to one daemon with `--adopt-volume`.
+  Two daemons that each get it with that flag can each delete it.
 - **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
   Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.
 - **A file system that gives itself no stable identity.** On such a file system a remount can change the identity of the data directory. The daemon then takes a new mark, as for a copy.

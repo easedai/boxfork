@@ -51,6 +51,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 41 | The plugin for Claude Code is the folder of the skill, and takes its settings from the environment | Accepted on 14 December 2026 |
 | 42 | HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart | Accepted on 14 December 2026 |
 | 43 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
+| 44 | A volume belongs to the daemon whose mark it has, and its name on the engine holds the mark | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2235,3 +2236,73 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - The API service on Kubernetes uses the same manager, so its new Sandbox objects and their pods get the random names too.
 
 Source: `containerName`, `rename`, `boot`, `leave`, `heldBy` and `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `Mark` and `settleMark` in [internal/sandbox/state.go](../internal/sandbox/state.go). `folderID` in [internal/sandbox/folder_linux.go](../internal/sandbox/folder_linux.go). `Create` and `Rename` in [internal/engine/docker.go](../internal/engine/docker.go). [security.md](security.md#limits-of-the-trusted-level) gives what a trusted sandbox can still learn.
+
+## 44. A volume belongs to the daemon whose mark it has, and its name on the engine holds the mark
+
+**Context.** One Docker can serve two daemons, each with a data directory of its own.
+Decision 43 gave each daemon a mark, and a start removes only the containers with the mark of its daemon. The volumes had no mark.
+Each daemon listed each volume of boxfork on the engine as its own volume.
+
+A tester made a volume with daemon A and wrote a file in it through a sandbox.
+Daemon B listed the volume, with no sandbox on it. `boxfork rmvolume` on B gave the status 0, and the data of A was gone.
+Issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) has the steps.
+
+**Decision.**
+
+- A volume that a daemon makes has the label `boxfork.daemon` with the mark of the daemon. Its name on Docker is `boxfork-vol-<mark>-<name>`.
+- A daemon lists, mounts and deletes only its own volumes. Thus a snapshot of a sandbox excludes only the volumes of its daemon, and `--max-volumes` counts only those.
+- A request for a volume of a different daemon gets the answer for a volume that does not exist: `404 volume_not_found`, with the same message.
+  The answer does not tell a client that the volume exists.
+- Two daemons on one engine can each have a volume with the same name. `docker volume ls --filter label=boxfork.volume=<name>` finds the volume of each daemon. The mark in the name tells the daemon, and `boxfork info` gives the mark of a daemon.
+- A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. Docker cannot add a label to a volume that exists.
+  Each release up to 0.4.1, and the build of decision 43, wrote a state file of version 1.
+  At a start on such a state file, the daemon owns each volume of 0.4.1 that a record mounts or that `--volume` names.
+- The state file then has version 2. It keeps the name on the engine of each volume without the mark that the daemon owns, in `adopted_volumes`.
+- The daemon does not own a different volume without a mark. It does not list, mount or delete it.
+  At each start, it writes a warning with the name of the volume and the flag `--adopt-volume <name on the engine>`.
+- With `--adopt-volume`, the administrator gives the daemon a volume without its mark. The state file keeps it from then on.
+  Examples are a volume of an earlier build and a volume of the original of a copied data directory.
+  The daemon refuses a second volume with a name that it has, and a volume that is not one of boxfork's. A refusal is a warning, and the daemon starts.
+- A copy of a data directory gets a new mark (decision 43). It owns no volume of the original, also not the volumes that the original took over. Its log names each volume with the mark of the original, with the flag.
+- The process isolation mode and Kubernetes keep their volumes apart already. The process engine keeps a volume as a directory in the data directory of its daemon.
+  The API service on Kubernetes reads only the claims of its release.
+  On these engines, a volume gets the label with the mark, but its name stays `boxfork-vol-<name>`. The daemon owns each volume of boxfork that it finds there (`engine.PrivateVolumes`).
+
+**Reason.**
+
+- The mark is what tells two daemons apart on one engine (decision 43). A label on the volume keeps the owner with the volume, so a lost state file loses no volume.
+- The mark in the name lets two daemons use one name. Docker gives a second create of a name the volume that exists, so the names must differ.
+- The state of an earlier build proves only some volumes. The records name the volumes that its sandboxes mount, and `--volume` names the default volumes.
+  Nothing records which daemon made a volume that no sandbox mounts. A second daemon of 0.4.1 on the same engine can make such a volume.
+- A volume that nobody can delete through the API is a smaller harm than a volume that the wrong daemon deletes. Thus the daemon owns only what its state proves, and a person decides for the rest.
+- The take-over is a flag of `boxfork serve` and not a route of the API. A client of daemon B must not get a volume of daemon A. Only the administrator of the machine sets the flags of the daemon.
+- The take-over by the state happens only at the first start on a state file of version 1. A copy of a data directory keeps the records of the original.
+  A take-over at each start thus gives the copy the volumes of the original again.
+- A volume in the data directory of the process mode is a directory of that copy. There, the mark adds no safety, and a new mark after a copy hides the volumes of the copy.
+
+**Other choices.**
+
+- Own each volume without a mark at an upgrade. Not selected: a second daemon of 0.4.1 on the same engine can own such a volume, and the wrong daemon can then delete it.
+- Show a volume without a mark to each daemon, and refuse only its delete. Not selected: a daemon then lists and mounts the data of a different daemon.
+- A route of the API for the take-over. Not selected: a client of one daemon can then take the volumes of 0.4.1 of a different daemon.
+- A record for each volume in the state file, in place of the label. Not selected: a lost state file then loses the owner of each volume.
+- The first daemon gets the name `boxfork-vol-<name>`, and a second daemon a name with a number. Not selected: the name then does not tell a person the owner.
+- The mark in the name also in the process mode and on Kubernetes. Not selected: see the last reason.
+
+**Cost.**
+
+- After an upgrade from 0.4.1 or earlier, a volume that no sandbox mounts and that `--volume` does not name is not in the list. The administrator must find it in the log and give it to the daemon with `--adopt-volume`.
+  If a client makes a volume with the same name before that, the take-over refuses the old volume until the new one is gone.
+- A daemon of 0.4.1 or earlier does not see a volume with a mark in its name. After a downgrade, the volumes that this build made are not in the list, and a sandbox that mounts one does not start. The volumes of 0.4.1 keep their names and work.
+- A downgrade to 0.4.1 removes the mark from the state file, and a lost state file has no mark either. The next start then makes a new mark. The volumes of the old mark stay with their data, and the administrator takes them over.
+- A restore of a data directory is a copy, so the restored daemon has a new mark. The administrator takes over the volumes of the original.
+- After a take-over, two daemons can own one volume, for example a copy and its original. Each one can then delete it. The documentation tells a person to take over only a volume that no daemon that runs uses.
+- Each script of a person that finds a new volume by the name `boxfork-vol-<name>` must change.
+- Two daemons on one engine still share the network `boxfork`, the firewall chain `BOXFORK-METADATA` and the pulled images.
+  The name server of Docker gives the names and the addresses of the containers of both daemons to two kinds of sandbox.
+  These are a trusted sandbox and a sandbox of `--isolation container`.
+  A daemon with `--block-metadata off` removes the rules of the other daemon at its start, and the other daemon sets them again within 30 seconds.
+- A copy of a data directory keeps the records of the snapshots of before the copy, as it keeps those of the sandboxes. It can delete such a snapshot of the original. The documentation tells a person not to run a copy beside its original.
+- Two releases of the chart in one namespace of Kubernetes cannot both have a volume with the same name. The claim of each has the name `boxfork-vol-<name>`.
+
+Source: `newEngineName`, `engineName`, `mine`, `engineVolume`, `ownVolumes`, `createVolume`, `adoptVolumes` and `adoptOne` in [internal/sandbox/volume.go](../internal/sandbox/volume.go). `stateVersion` and `settleMark` in [internal/sandbox/state.go](../internal/sandbox/state.go). `PrivateVolumes` in [internal/engine/engine.go](../internal/engine/engine.go). The proof scripts [two-daemons.sh](../scripts/proof/two-daemons.sh) and [upgrade.sh](../scripts/proof/upgrade.sh).

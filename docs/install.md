@@ -559,7 +559,7 @@ sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz \
 
 The daemon creates the volume on the first start and keeps it during upgrades.
 The section about volumes in the README shows how to fill it.
-The volume is in the storage of Docker, so the disk of that storage needs the space, and `docker volume inspect boxfork-vol-models` shows the location.
+The volume is in the storage of Docker, so the disk of that storage needs the space. `docker volume ls --filter label=boxfork.volume=models` gives its name on Docker, and `docker volume inspect` with that name shows the location.
 
 ## As a container
 
@@ -601,8 +601,9 @@ To use your own build, run `sudo docker build -t boxfork .` in the source tree, 
 - The image has no NVIDIA tools and gives no GPUs, so on a GPU machine, use the installer.
 - The log of the daemon gives a warning that the API is on plain HTTP outside the machine.
   The cause is that the daemon sees the address of the container, not the `-p 127.0.0.1:` in front of it.
-- **Caution:** Run only one daemon for each Docker.
-  The two daemons share the volumes and the network `boxfork`. A daemon of 0.4.1 or earlier also removes the sandboxes of the other daemon when it starts.
+- **Caution:** Give a second daemon on one Docker a data directory and a port of its own.
+  The two daemons share the network `boxfork`. A daemon of 0.4.1 or earlier also removes the sandboxes of the other daemon when it starts.
+  See [Two daemons on one Docker](self-hosting.md#two-daemons-on-one-docker).
 
 ## In a container that you rent
 
