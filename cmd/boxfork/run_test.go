@@ -147,6 +147,113 @@ func TestRunWithoutASetupKeepsNoSnapshot(t *testing.T) {
 	}
 }
 
+// --no-network takes the network from the program and not from the setup,
+// which fetches what it installs. A first run does the setup in a sandbox
+// with the network, keeps it as the cache, and starts the program in a new
+// sandbox from that cache without the network, as each later run starts it.
+func TestRunWithoutTheNetworkDoesTheSetupWithTheNetwork(t *testing.T) {
+	c, s := newStub(t, nil)
+	o := c.run("run", "--no-network", "--dir", project(t), "codex", "--", "--help")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	type create struct {
+		Image, Snapshot string
+		Network         *bool `json:"network"`
+		body            string
+	}
+	var creates []create
+	var setupIn, filesIn, sessionIn []string
+	for _, r := range s.all() {
+		id, _, _ := strings.Cut(strings.TrimPrefix(r.path, "/v1/sandboxes/"), "/")
+		switch {
+		case r.method == "POST" && r.path == "/v1/sandboxes":
+			made := create{body: r.body}
+			if err := json.Unmarshal([]byte(r.body), &made); err != nil {
+				t.Fatal(err)
+			}
+			creates = append(creates, made)
+		case strings.HasSuffix(r.path, "/exec"):
+			setupIn = append(setupIn, id)
+		case r.method == "PUT":
+			filesIn = append(filesIn, id)
+		case strings.HasSuffix(r.path, "/shell"):
+			sessionIn = append(sessionIn, id)
+		}
+	}
+	if len(creates) != 2 {
+		t.Fatalf("the run created %d sandboxes, want one for the setup and one for the program: %+v", len(creates), creates)
+	}
+	if setup := creates[0]; setup.Image != "node:22" || (setup.Network != nil && !*setup.Network) {
+		t.Errorf("the sandbox of the setup was asked for as %s, want node:22 with the network", setup.body)
+	}
+	if program := creates[1]; program.Snapshot != "snap_stub0" || program.Network == nil || *program.Network {
+		t.Errorf("the sandbox of the program was asked for as %s, want the snapshot snap_stub0 without the network", program.body)
+	}
+	if !reflect.DeepEqual(setupIn, []string{"sbx_stub0"}) || !reflect.DeepEqual(s.kills(), []string{"sbx_stub0"}) {
+		t.Errorf("the setup ran in %v and the run removed %v, want the setup in sbx_stub0 and that sandbox removed", setupIn, s.kills())
+	}
+	inProgram := []string{"sbx_stub1", "sbx_stub1", "sbx_stub1", "sbx_stub1"}
+	if !reflect.DeepEqual(filesIn, inProgram) || !reflect.DeepEqual(sessionIn, inProgram[:1]) {
+		t.Errorf("the four files went to %v and the session to %v, want all in sbx_stub1", filesIn, sessionIn)
+	}
+	if !strings.Contains(o.stderr, "the setup ran with a network; your program runs with none, in the sandbox sbx_stub1") {
+		t.Errorf("the run does not say that the setup had the network and the program has none: %q", o.stderr)
+	}
+	if !strings.Contains(o.stderr, "boxfork kill sbx_stub1") {
+		t.Errorf("the end does not name the sandbox of the program: %q", o.stderr)
+	}
+}
+
+// On the daemon itself the one sandbox that stays is the one of the
+// program, from the cache and without the network. The sandbox of the setup
+// goes before it is made, so a run that asks for the one GPU of the daemon
+// gets that GPU for the program as well.
+func TestRunWithoutTheNetworkKeepsTheSandboxOfTheProgramOnly(t *testing.T) {
+	c := newCLI(t)
+	o := c.runWith("exit 0\n", "run", "--no-network", "--gpu", "1", "--no-copy", "--image", "python:3.12",
+		"--setup", "echo installed-here", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if !strings.Contains(o.stderr, "installed-here") {
+		t.Errorf("the setup did not run: %q", o.stderr)
+	}
+	snaps := c.d.Manager.ListSnapshots()
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots after the run: %+v", snaps)
+	}
+	list := c.d.Manager.List()
+	if len(list) != 1 || list[0].Network || list[0].Snapshot != snaps[0].ID || len(list[0].GPUs) != 1 {
+		t.Fatalf("sandboxes after the run: %+v, want one from %s without the network and with one GPU", list, snaps[0].ID)
+	}
+}
+
+// A daemon that cannot keep a sandbox off the network refuses the sandbox
+// of the program. The run then says so, keeps the cache of the setup that
+// finished, and leaves no sandbox.
+func TestRunWithoutTheNetworkKeepsTheSetupWhereNoSandboxIsOffTheNetwork(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.noOffline = true })
+	o := c.run("run", "--no-network", "--no-copy", "--image", "python:3.12", "--setup", "pip install the-tool", "--", "the-tool")
+	if o.status != 1 {
+		t.Fatalf("status %d, want 1\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)
+	}
+	if !strings.Contains(o.stderr, "a sandbox without the network cannot be made on this daemon") {
+		t.Errorf("the run does not pass the refusal of the daemon on: %q", o.stderr)
+	}
+	if made, killed := s.ids(), s.kills(); !reflect.DeepEqual(made, []string{"sbx_stub0"}) || !reflect.DeepEqual(killed, made) {
+		t.Errorf("the run made %v and removed %v, want the sandbox of the setup made and removed one time", made, killed)
+	}
+	for _, r := range s.all() {
+		if r.method == "DELETE" && strings.HasPrefix(r.path, "/v1/snapshots/") {
+			t.Errorf("the run deleted the cache of a setup that finished: %s", r.path)
+		}
+		if strings.HasSuffix(r.path, "/shell") {
+			t.Errorf("a session was opened, and no sandbox of the program exists")
+		}
+	}
+}
+
 // The tests below are of a daemon of the process isolation mode. A sandbox
 // there is a folder and a user of its own, and it runs the programs of the
 // container the daemon runs in. They use the stub, whose sandboxes report

@@ -344,7 +344,7 @@ An agent can have a login of its own.
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
 | `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
 | `--memory-mb <n>` | The default of the daemon | Memory in MiB. |
-| `--no-network` | off | Start the sandbox without networking. An agent that calls a model then cannot work. |
+| `--no-network` | off | Run the program without networking. An agent that calls a model then cannot work. A setup that is not in the cache runs first, with networking, in a sandbox of its own. The command then removes that sandbox, and the program starts in a new sandbox from the snapshot of the setup. The command writes one line about it. |
 | `--tty` | A terminal when your own standard input is one | Give the program a terminal. |
 | `--no-tty` | | Give the program no terminal. |
 

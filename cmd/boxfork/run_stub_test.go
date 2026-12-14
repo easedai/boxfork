@@ -67,6 +67,9 @@ type stub struct {
 	// snapshotGone refuses a create from a snapshot, as a daemon refuses
 	// one whose files the engine no longer has.
 	snapshotGone bool
+	// noOffline refuses a create without the network, as a daemon refuses
+	// one where nothing can keep a sandbox off the network.
+	noOffline bool
 	// have are the snapshots that GET /v1/snapshots answers with.
 	have []sandbox.Snapshot
 	// work are the files of /work, by path, for a copy back.
@@ -223,8 +226,14 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Image, Snapshot string
 			TimeoutSeconds  *float64 `json:"timeout_seconds"`
+			Network         *bool    `json:"network"`
 		}
 		json.Unmarshal([]byte(raw), &in)
+		if s.noOffline && in.Network != nil && !*in.Network {
+			api.WriteError(w, http.StatusNotImplemented, "unsupported",
+				"a sandbox without the network cannot be made on this daemon")
+			return
+		}
 		if s.maxTimeout > 0 && in.TimeoutSeconds != nil {
 			if asked := time.Duration(*in.TimeoutSeconds * float64(time.Second)); asked > s.maxTimeout {
 				api.WriteError(w, http.StatusBadRequest, "invalid_request",

@@ -247,7 +247,7 @@ func init() {
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")
-			fl.BoolVar(&opt.noNetwork, "no-network", false, "start without network access; an agent that calls a model then cannot reach it")
+			fl.BoolVar(&opt.noNetwork, "no-network", false, "run the program without network access; an agent that calls a model then cannot reach it. A setup that is not in the cache yet runs first, with the network, in a sandbox of its own")
 			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
 			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
 			opt.cols, opt.rows = 0, 0
