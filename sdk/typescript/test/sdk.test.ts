@@ -506,7 +506,10 @@ describe("lifecycle", () => {
   });
 
   test("connection errors", async () => {
-    await rejects(Sandbox.list({ apiKey: "abx_not_the_key_0000000000" }), Unauthorized);
+    // The words of the daemon, which say where its key is.
+    const refused = await rejects(Sandbox.list({ apiKey: "abx_not_the_key_0000000000" }), Unauthorized);
+    expect(refused.message).toStartWith("the API key is not the key of this daemon");
+    expect(refused.message).toContain("BOXFORK_API_KEY");
     const down = await rejects(Sandbox.list({ url: "http://127.0.0.1:1" }), DaemonUnreachable);
     expect(down.message).toContain("boxfork serve");
     await rejects(Sandbox.list({ url: "ftp://example.com" }), BoxforkError);

@@ -182,6 +182,66 @@ func TestAuth(t *testing.T) {
 	}
 }
 
+// A request with a wrong key is told that the key is not the daemon's and
+// where the daemon keeps its key; one without a key is told how to send one.
+// Each wrong key, of any length and in either header, gets the same answer,
+// which holds nothing of the key that was sent.
+func TestAWrongKeyIsToldWhereTheKeyOfTheDaemonIs(t *testing.T) {
+	c := newServer(t, nil)
+	answer := func(header, key string) (int, string, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", c.base+"/v1/info", nil)
+		if header != "" {
+			req.Header.Set(header, key)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		var e struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.Unmarshal(body, &e); err != nil {
+			t.Fatalf("not an error body: %s", body)
+		}
+		return resp.StatusCode, e.Error.Code, e.Error.Message
+	}
+
+	status, code, wrong := answer("Authorization", "Bearer abx_wrong_wrong_wrong")
+	if status != http.StatusUnauthorized || code != "unauthorized" {
+		t.Fatalf("a wrong key: %d %s", status, code)
+	}
+	for _, want := range []string{"is not the key of this daemon", "api-key", "/var/lib/boxfork", "~/.boxfork", "--data-dir", "BOXFORK_API_KEY"} {
+		if !strings.Contains(wrong, want) {
+			t.Errorf("the answer to a wrong key does not say %q: %q", want, wrong)
+		}
+	}
+	if strings.Contains(wrong, "Bearer") || strings.Contains(wrong, "abx_wrong") {
+		t.Errorf("the answer to a wrong key speaks of the form of the header, or of the key sent: %q", wrong)
+	}
+	for _, other := range [][2]string{
+		{"Authorization", "Bearer " + testKey[:10]},
+		{"Authorization", "bearer " + testKey + "x"},
+		{"X-API-Key", "k"},
+		{"X-API-Key", strings.Repeat("abx_", 64)},
+	} {
+		if status, code, msg := answer(other[0], other[1]); status != http.StatusUnauthorized || code != "unauthorized" || msg != wrong {
+			t.Errorf("%s: %s gave %d %s %q, want the answer of each wrong key", other[0], other[1], status, code, msg)
+		}
+	}
+
+	status, code, none := answer("", "")
+	if status != http.StatusUnauthorized || code != "unauthorized" || none != `send the API key as "Authorization: Bearer <key>"` {
+		t.Fatalf("no key: %d %s %q", status, code, none)
+	}
+	// A header of another scheme carries no key of the daemon's.
+	if _, _, msg := answer("Authorization", "Basic YTpi"); msg != none {
+		t.Errorf("a key of the scheme Basic got %q, want the answer to no key", msg)
+	}
+}
+
 func TestAnEmptyKeyAdmitsNobody(t *testing.T) {
 	c := newServer(t, func(s *Server) { s.Key = "" })
 	c.key = ""

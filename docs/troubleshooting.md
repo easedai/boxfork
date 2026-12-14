@@ -30,7 +30,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | `boxfork ls` shows the state `suspended` | The sandbox was idle for its idle time. | [A sandbox is suspended](#a-sandbox-is-suspended) |
 | `boxfork rmsnapshot` fails with `in use` in the message | Sandboxes or a pool use the snapshot. | [A snapshot cannot be deleted](#a-snapshot-cannot-be-deleted) |
 | **A client is refused** | | |
-| A client gets `send the API key as "Authorization: Bearer <key>"` (HTTP 401) | The client sends a key that is not the key of the daemon. | [The API answers 401](#the-api-answers-401) |
+| A client gets `the API key is not the key of this daemon` (HTTP 401) | The client sends a key that is not the key of the daemon. | [The API answers 401](#the-api-answers-401) |
 | **The client on a Mac** | | |
 | macOS does not open `boxfork`, because Apple cannot examine it | The program has the quarantine mark of a browser download, and it has no signature of Apple. | [A file that a browser downloaded](install.md#a-file-that-a-browser-downloaded) |
 | `command not found: boxfork` after `install-client.sh` | `~/.local/bin` is not on the `PATH` of the shell. | [Install the client on a Mac](install.md#install-the-client-on-a-mac) |
@@ -655,7 +655,9 @@ The daemon runs and answers, but it refuses the requests of a client.
 
 ### The API answers 401
 
-A client gets `send the API key as "Authorization: Bearer <key>"` because its request does not have the API key of the daemon.
+A client gets `the API key is not the key of this daemon` because its request has a different key.
+The message also gives the file of the key and `BOXFORK_API_KEY`.
+A request without a key gets `send the API key as "Authorization: Bearer <key>"`.
 The answer has the HTTP status 401 and the code `unauthorized`. Only `GET /v1/health` needs no key.
 The CLI prints this message after `boxfork:`, and the Python SDK raises `Unauthorized`.
 

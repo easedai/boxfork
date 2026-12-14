@@ -640,8 +640,11 @@ class TestLifecycle(Base):
         self.assertTrue(sid)
 
     def test_connection_errors(self):
-        with self.assertRaises(Unauthorized):
+        with self.assertRaises(Unauthorized) as refused:
             self.Sandbox.list(api_key="abx_not_the_key_0000000000")
+        # The words of the daemon, which say where its key is.
+        self.assertTrue(str(refused.exception).startswith("the API key is not the key of this daemon"), refused.exception)
+        self.assertIn("BOXFORK_API_KEY", str(refused.exception))
         with self.assertRaises(DaemonUnreachable) as raised:
             self.Sandbox.list(url="http://127.0.0.1:1")
         self.assertIn("boxfork serve", str(raised.exception))

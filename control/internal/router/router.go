@@ -124,6 +124,11 @@ func (s *Server) init() {
 	}
 }
 
+// wrongKey answers a request whose key is not the key of the control
+// service: where the control service keeps its key, and how a client gets it.
+const wrongKey = "the API key is not the key of this control service. The control service keeps its key in the file api-key of its data directory " +
+	"(--data-dir: /var/lib/boxfork-control when root runs it, else ~/.boxfork-control of its user). Give that key to the client in BOXFORK_API_KEY"
+
 // Handler returns the routes. Every route but the health check and the
 // join needs the control service's API key; the join needs a join token.
 func (s *Server) Handler() http.Handler {
@@ -133,7 +138,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET "+join.Path, s.join)
-	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, api.RequireKey(s.Key, h)) }
+	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, api.RequireKey(s.Key, wrongKey, h)) }
 	route("GET /v1/clusters", s.clusters)
 	route("GET /v1/info", s.info)
 	route("GET /v1/gpus", s.gpus)

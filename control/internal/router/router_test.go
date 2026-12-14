@@ -544,9 +544,15 @@ func TestKeysAndTokens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, _ := io.ReadAll(res.Body)
 		res.Body.Close()
 		if res.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("key %q: %d", key, res.StatusCode)
+		}
+		// A wrong key is told where the key of the control service is,
+		// which is not where a daemon keeps its own.
+		if key != "" && (!strings.Contains(string(body), "is not the key of this control service") || !strings.Contains(string(body), "~/.boxfork-control")) {
+			t.Fatalf("key %q: %s", key, body)
 		}
 	}
 	res, err := http.Get(ctl.srv.URL + "/v1/health")

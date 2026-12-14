@@ -306,7 +306,7 @@ func TestCLIMistakes(t *testing.T) {
 		{[]string{"rmvolume", "nosuch"}, 1, "nosuch: volume not found"},
 		{[]string{"create", "--suspend-after", "2s"}, 1, "suspend_after_seconds must be 0 (never) or at least 10"},
 		{[]string{"ls", "--url", "http://127.0.0.1:1"}, 1, "could not be reached"},
-		{[]string{"ls", "--key", "abx_wrong_key_000000000000"}, 1, "API key"},
+		{[]string{"ls", "--key", "abx_wrong_key_000000000000"}, 1, "boxfork: the API key is not the key of this daemon. The daemon keeps its key in the file api-key of its data directory"},
 	} {
 		o := c.run(tc.args...)
 		if o.status != tc.status || !strings.Contains(o.stderr, tc.say) || o.stdout != "" {
