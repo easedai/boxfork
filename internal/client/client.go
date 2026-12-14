@@ -348,7 +348,7 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 			}
 			return nil, e
 		}
-		return c.checked(res)
+		return c.checked(ctx, res)
 	}
 }
 
@@ -397,7 +397,7 @@ func (c *Client) send(ctx context.Context, method, u string, body io.Reader, con
 
 // checked gives an answer of the daemon that is not an error, and the
 // error of any other answer.
-func (c *Client) checked(res *http.Response) (*http.Response, error) {
+func (c *Client) checked(ctx context.Context, res *http.Response) (*http.Response, error) {
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		res.Body.Close()
 		return nil, &Error{Status: res.StatusCode, Code: "http_error", Message: fmt.Sprintf(
