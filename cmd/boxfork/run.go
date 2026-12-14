@@ -317,8 +317,9 @@ func (s spec) inProcess() spec {
 // The program is looked up in the sandbox, with its user, its PATH and its
 // rules, and not on this machine: that is where the session looks for it.
 // The check is one command, `command -v`, which a shell of any container
-// has. Two programs are left to the session, which looks them up itself and
-// ends with the status 1 of the launcher where one is missing:
+// has. Two programs are left to the session, whose launcher looks them up
+// itself and ends with the status of a shell, and its sentence, where one is
+// missing:
 //
 //   - A path with a slash that does not start at /, such as ./run.sh. That
 //     is a program of the project, which is not copied yet.
