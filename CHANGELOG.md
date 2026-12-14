@@ -229,6 +229,13 @@ These changes are planned for release 0.5.0.
 
 ### Fixed
 
+- A daemon that is killed while it opens a terminal session or a port bridge leaves no program of it in the sandbox.
+  The engine starts the program once it answers the start, also when the daemon is gone before it reads that answer.
+  The daemon now puts the mark of the session in its state file before it asks the engine.
+  So its next start sends the hangup to that program too.
+  Before, such a program ran until the timeout of the sandbox.
+- A control service gives a free connection of a cluster to the ordinary call that waits first, before any port bridge or terminal session.
+  The sessions then get theirs in the order they came. Before, each waiter raced for each connection that arrived.
 - The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).
   The `fetch` of Node and of Bun stopped a request that got no byte for 300 seconds. So a command that printed nothing for 5 minutes failed, and the daemon stopped it.
   This was so with a stream and without one, in the tool kit and in `runSteps`.
@@ -346,6 +353,16 @@ These changes are planned for release 0.5.0.
 
 ### Security
 
+- In the process isolation mode, a kill, a removal, a reset or a timeout of a sandbox now ends each of its processes ([decision 47](docs/decisions.md#47-a-sandbox-of-the-process-isolation-mode-ends-with-one-kill-as-its-own-user-and-a-removal-that-leaves-a-process-fails)).
+  Releases 0.4.0 and 0.4.1 have this defect. A program that started a new process at each step and let the old one end ran on after its sandbox was removed.
+  It kept the network of that sandbox. The daemon now ends the processes with one `kill(-1, SIGKILL)` as the user of the sandbox.
+  If a process still runs after 30 seconds, the removal fails, and the user and the folder go to no other sandbox.
+
+  A pause now stops such a program too.
+- In the process isolation mode, a removal now also removes the System V IPC objects of the sandbox.
+  These are its shared memory, its semaphores and its message queues.
+  Releases 0.4.0 and 0.4.1 left them, and the next sandbox with the same user owned them. A user now goes to a later sandbox only when no such object of it is left.
+- In the process isolation mode, a daemon that starts and finds a sandbox whose first process is gone now ends its other processes.
 - The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
   Before, a person who controlled the API service was able to run a program in the pod of the operator.
   That program had the rights of the operator.

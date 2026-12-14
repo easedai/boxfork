@@ -36,7 +36,7 @@ import (
 // mode, has no leader of the helper at all: either way nothing else gets the
 // hangup. For any other mark, as of a session without a terminal or of a
 // port bridge, each process that carries the mark gets it. A helper of a
-// build before 9 sends it to each such process for every mark.
+// build before 10 sends it to each such process for every mark.
 
 // TermMark starts the value of the mark of a session on a terminal, such as
 // "BOXFORK_SESSION=tty_abc".

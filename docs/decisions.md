@@ -54,6 +54,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 44 | No client stops the wait for a command, and the stream of a silent command gets an empty line each 15 seconds | Accepted on 14 December 2026 |
 | 45 | The end of a session on a terminal follows the rules of a terminal of Linux, and the helper keeps them where the engine does not | Accepted on 14 December 2026 |
 | 46 | A daemon does not delete a volume that another daemon made, and the ownership of volumes waits | Accepted on 14 December 2026 |
+| 47 | A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -725,11 +726,24 @@ The first question was thus whether a session goes that way.
   So does an engine that started the program and gave back no stream for it.
   So does an engine that gives no exit status for a program whose stream ended.
   A paused sandbox takes no command, so the hangup of one named session waits for the resume of that sandbox.
-- The daemon hangs up only the sessions that it knows, and a start of the daemon sends none.
-  Two limits come with that, and both are accepted.
-  After a daemon that was killed, and not stopped, the program of an open session runs on.
-  The timeout of the sandbox is what ends it then.
-  The daemon also never signals a job that a user left in the background of a session that ended cleanly.
+- The daemon hangs up only the sessions that it knows.
+  It keeps the mark of each session in its state file. A start of the daemon sends the hangup to each mark that it finds there.
+  So after a daemon that was killed, and not stopped, the program of a session that was open runs on only until the next start.
+  The daemon never signals a job that a user left in the background of a session that ended cleanly.
+  The mark of that session left the state file when its program ended.
+
+  The mark goes into the state file before the daemon asks the engine to start the program, and not after the engine answers.
+  Docker starts the program of an exec once it has sent the answer of the start.
+  It does so also when its client is gone before it reads that answer.
+  A test with gVisor measured this: an exec whose client closed right after it sent the start did not start in 3 of 3 tries.
+  An exec whose client closed after the answer started in 3 of 3, 35 ms after the close.
+
+  With the mark written after the answer, a daemon killed between the two left a program that no start ended.
+  Such a program is the likely cause of one failure in CI of [scripts/proof/shell.sh](../scripts/proof/shell.sh).
+  The check there kills the daemon under three sessions.
+  A mark whose program did not start is taken out of the state file again.
+  One limit is left: the start sends each hangup one time.
+  A program that the engine starts later than that stays until the timeout of the sandbox.
 
   A search at the start was the first build: it sent one hangup for every process with a `BOXFORK_SESSION` in each running sandbox.
   It killed the background job of a session that ended cleanly, because such a job carries the mark for as long as it runs.
@@ -1749,6 +1763,8 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - `--max-opening`, 32 by default, is the most sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
   The wait for that answer has a maximum of 10 seconds, then 504 `cluster_not_answering`. `GET /v1/clusters` gives the waiting sessions of each cluster in `opening`.
 - A session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` of the hub).
+  The requests that wait for a tunnel are in a line: ordinary requests first, and the sessions in the order they came.
+  A session waits as long as ordinary requests wait, and at most its own wait.
   A session that finds only that tunnel idle waits at most 10 seconds, the bound of an answer, not the 30 seconds of a call.
   It then gets 503 `cluster_busy`, which says that the session needs a second connection. A cluster that holds one connection at a time never has one.
 - No timer of the control service or of the daemon ends a connection of a session whose peer takes no bytes. A slow reader is not a reader that is gone.
@@ -1833,8 +1849,9 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   The linger and the lock give the same answer for each cut that we measured. Frames add only the case of a device on the way that ends a connection with an ordinary end.
 - The state of the connection in the control service, in place of the lock. Not selected: the control service ends the write half of the tunnel at the end of the input of the client.
   A connection whose two halves ended in the ordinary way is closed as well, so the state then says nothing.
-- An ordinary request first, for each tunnel that arrives, while it waits. Not selected: the reserve of one idle tunnel gives the same.
-  With the reserve, an ordinary request waits only where no tunnel is idle, and no session takes the next one. The test of the hub passed without the priority.
+- The reserve alone, with each request that waits woken for each tunnel that arrives. Built first, and then replaced by the line.
+  The sessions then got their tunnels in any order. Of two tunnels that came together, a session can take one while an ordinary request waits.
+  The test of the hub that failed now and then on the runners was not that case. The ordinary request had the tunnel, and the test lost the first bytes of its request.
 - A user timeout of TCP of 60 seconds (`TCP_USER_TIMEOUT`) on each connection of a session. Built, and then taken out.
   A path that dropped each packet then cut a bridge after 60 seconds and a terminal session after 61 seconds, in place of 948 seconds.
   But Linux applies the user timeout also to bytes that a closed window holds back, while the reader answers each probe (tcp(7)).
@@ -2394,7 +2411,7 @@ The job under `nohup` stayed in each case.
   `guest hangup` sends `SIGHUP` to the leader of the helper with that mark, and to no other process.
 - A session without a terminal and a port bridge keep decision 24: each process with the mark gets `SIGHUP`.
 - The daemon asks the helper of a container for its build at the first session on a terminal, and keeps the answer.
-  A helper of build 9 or later gets `guest term`. An earlier helper gets the program itself, and keeps the hangup of before.
+  A helper of build 10 or later gets `guest term`. An earlier helper gets the program itself, and keeps the hangup of before.
   A helper that does not answer gets no session on a terminal.
 - `boxfork exec` and `run_steps` do not change: a command has no terminal.
 
@@ -2449,7 +2466,7 @@ Each case ran 20 times or more on each engine after the change:
 - **No path of the bytes through the helper on Docker.** The leader holds no end of the terminal and carries no byte, so decision 24 stays as it is.
 - **A mark for a terminal.** Without it, a hangup that came after the leader ended found no leader.
   It then sent `SIGHUP` to each process with the mark. On Kubernetes, a kill of the API service ended the jobs that a person kept that way.
-  A helper of a build before 9 does not read the mark, and does what it did.
+  A helper of a build before 10 does not read the mark, and does what it did.
 - **The process mode needs no leader.** Its kernel keeps the rules for a terminal whose far end the daemon holds. The kill at the close was the defect.
 - **What the output holds at the end, and no count of the kernel.** `TIOCINQ` on the far end of a terminal gave 4095 bytes at most.
   A terminal of Linux holds 20480 bytes, and a terminal of gVisor 135167. A program that ended cannot write more, so a read until the output is empty takes all of it.
@@ -2490,7 +2507,7 @@ Each case ran 20 times or more on each engine after the change:
   The review measured about 7 µs for each process that `/proc` lists: 1.6 ms with 223 processes, and about 30 ms with 4096.
   A sandbox cannot make `pid_max` smaller. In 210 rounds with `pid_max` 340 and a loop of forks, no signal went astray.
 - What a shell does with `SIGHUP` is the work of the shell. The measure used `bash`. A different shell does what it does on Linux.
-- A sandbox with a helper of a build before 9 keeps the hangup of before until somebody makes it again.
+- A sandbox with a helper of a build before 10 keeps the hangup of before until somebody makes it again.
 - Under gVisor, the processes of a session keep the terminal in `/proc/<pid>/stat` after its leader ended. Linux takes it away. No signal depends on this.
 
 Source:
@@ -2558,3 +2575,47 @@ Its parts are the old volumes after an upgrade, a lost state file, a copy of a d
 - The answer `409 foreign` gives the mark of the other daemon to a client. The mark is not a secret (decision 43).
 
 Source: `DeleteVolume`, `createVolume` and `ForeignError` in [internal/sandbox/volume.go](../internal/sandbox/volume.go). `warnSecondDaemon` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `LockFolder` and `save` in [internal/sandbox/state.go](../internal/sandbox/state.go), and `Lock` in [internal/sandbox/lock_unix.go](../internal/sandbox/lock_unix.go). The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh).
+
+## 47. A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails
+
+**Context.** A review ran a fork chain in the setup of `boxfork run` on a daemon of the process isolation mode.
+The daemon said that the sandbox of the setup was removed, and the chain still ran a minute later, with the network of the setup.
+The daemon read the list of processes of the user in `/proc` and killed each process in it.
+A program that starts a new process at each step and lets the old one end is always one step ahead of such a list.
+A pass that saw only ended processes said that the user had none left.
+
+Releases 0.4.0 and 0.4.1 have this defect. A pause had the same defect.
+The System V IPC objects of a sandbox also stayed after its removal, and the next sandbox with the same user owned them.
+
+**Decision.**
+
+- Each place that ends the processes of a sandbox does it in one way: `killAll` in [internal/engine/process/engine_linux.go](../internal/engine/process/engine_linux.go).
+  These places are a kill, a removal, a reset, a timeout, the removal of a sandbox of a pool, and a create that fails.
+  A start of the daemon that finds a sandbox whose first process is gone is one more.
+- The kill is `kill(-1, SIGKILL)` from a process of the user of the sandbox: the helper command `guest signal KILL`, started through the launcher.
+  The daemon repeats it and reads `/proc` until no process of the user runs, for a maximum of 30 seconds.
+  A pass that finds no process counts only after a kill in one step that worked.
+- When a process still runs after that time, the removal fails with an error that says so.
+  The record stays, so the user and the folder go to no other sandbox.
+- After the kill, the helper command `guest ipcrm` removes the System V IPC objects that the user owns or made, as that user.
+  A user that still has such an object goes to no other sandbox.
+- A pause sends `SIGSTOP` in the same way, with `guest signal STOP`.
+
+**Reason.**
+
+- **One kill as the user.** The kernel gives a kill to -1 to each process of the caller's user in one pass.
+  A fork that is under way does not complete.
+  A list in `/proc` cannot do that. Decision 40 stops a sandbox for a copy in the same way.
+- **As the user, and not as root.** A kill to -1 from root reaches each process of the container, the daemon too. The launcher refuses root.
+- **A failure and not a success.** A removal that says done while a program runs on is the defect itself.
+  An error keeps the sandbox in the list, and a later removal tries again.
+- **The IPC objects as the user.** Root needs `CAP_SYS_ADMIN` to remove the object of another user. A container with the default rights of Docker does not have it.
+  The owner and the maker of an object can remove it without a right.
+- **No limit of IPC objects.** A seccomp rule that refuses System V IPC also refuses the programs that use it. The removal gives the same result as a container, whose IPC namespace goes with it.
+
+**Cost.**
+
+- Each kill, removal and pause starts one more process, the helper as the user of the sandbox. That takes a few milliseconds.
+- A process in an uninterruptible wait of the kernel for more than 30 seconds makes the removal fail. The sandbox then stays until a later removal works.
+- While a sandbox runs, its System V IPC objects are a channel to another sandbox. Their limits are for all sandboxes together.
+  [docs/security.md](security.md#what-this-mode-does-not-protect) lists this.

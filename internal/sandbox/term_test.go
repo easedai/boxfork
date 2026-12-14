@@ -93,7 +93,8 @@ func TestATerminalSessionWithAnEarlierHelperRunsItsProgramItself(t *testing.T) {
 			asked++
 			mu.Unlock()
 			return &engine.ExecStream{
-				Stdin: io.Discard, Stdout: strings.NewReader("8\n"),
+				// Build 9, the last before the term command.
+				Stdin: io.Discard, Stdout: strings.NewReader("9\n"),
 				Stderr: func() string { return "" },
 				Closer: io.NopCloser(nil),
 			}

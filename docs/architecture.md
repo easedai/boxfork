@@ -216,7 +216,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/engine/process](../internal/engine/process) | The engine of `--isolation process`: it makes no container. A sandbox is a folder and a Linux user of its own, and its programs are processes of the container that the daemon runs in. `box.go` has the record on disk and `Facts`, what the kernel of the machine enforces. `alloc.go` has the users and the ports, `confine.go` what each process gets, and `engine_linux.go` the `Engine` interface. | `engine`, `guest` |
 | [internal/engine/enginetest](../internal/engine/enginetest) | The test engine `Fake`: an engine in memory. An exec runs the real helper code in the test process. | `engine`, `guest` |
 | [internal/gpu](../internal/gpu) | `NvidiaSMI` reads the GPUs. `Allocator` is the GPU allocator. | Standard library only |
-| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. `confine.go` and `confine_linux.go` are the launcher of the process isolation mode, and `Enforces` there measures what the Landlock of the kernel really holds a process to. `confine_filter.go` builds the seccomp filter, and `confine_calls.go` has the numbers of the calls for amd64 and arm64. | `tcpstate` |
+| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. `confine.go` and `confine_linux.go` are the launcher of the process isolation mode, and `Enforces` there measures what the Landlock of the kernel really holds a process to. `confine_filter.go` builds the seccomp filter, and `confine_calls.go` has the numbers of the calls for amd64 and arm64. `signal.go` stops, continues or kills each process of a sandbox in one step, and `ipc_linux.go` removes the System V IPC objects of a sandbox. Both run as the user of the sandbox. | `tcpstate` |
 | [internal/guestbin](../internal/guestbin) | Embeds the two helper binaries in the daemon binary. `For` returns the binary for an architecture. | Standard library only |
 | [internal/join](../internal/join) | The connections between a daemon and a control service. `Serve` is the half of the daemon. `Hub` is the half of the control service. See [internals/control.md](internals/control.md). | `gpu` |
 | [internal/hostfw](../internal/hostfw) | `Block` writes the firewall rules that keep sandboxes away from the metadata service of a cloud. `Unblock` removes them. | Standard library only |
@@ -560,7 +560,7 @@ The helper does that work itself, so the image needs no program for it.
 
 The end of a session on a terminal follows the rules of a terminal of Linux (decision 45):
 
-- On Docker, `Shell` starts the program under `guest term`, where the helper of the sandbox has that command (build 9 and later).
+- On Docker, `Shell` starts the program under `guest term`, where the helper of the sandbox has that command (build 10 and later).
   The helper leads the session of the terminal and runs the program in a group of its own in the foreground.
   On `SIGHUP` it gives its program `SIGHUP` and then `SIGCONT`. When the program ends, the group in the foreground gets `SIGHUP`, and an orphaned group with a stopped process gets `SIGHUP` and `SIGCONT`.
 - The mark of a session on a terminal starts with `tty_`. `guest hangup` sends `SIGHUP` only to the leader of the helper with that mark.

@@ -264,7 +264,7 @@ The daemon names the session with its mark, such as `BOXFORK_SESSION=term_abc`:
   A process with that mark and another command line gets nothing. A leader that is gone already hung its terminal up.
 - For each other mark, as of a session without a terminal or of a port bridge, each process whose environment holds the mark gets `SIGHUP`.
 
-A helper of a build before 9 sends `SIGHUP` to each process with the mark, whatever the mark is.
+A helper of a build before 10 sends `SIGHUP` to each process with the mark, whatever the mark is.
 It reads the mark as one line of its input, of a maximum of 4 KiB, when its arguments have none.
 The daemon sends the mark that way. The command line of an exec of Kubernetes is a part of the request to the API server, and its audit log keeps that request.
 A helper of a build before 7 takes the mark only as its argument. `Manager.HangUp` then asks again with the mark as the argument.
@@ -633,12 +633,14 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"9"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"10"`.
 Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
 On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
 Version 7 also reads the mark of `hangup` from its input.
 Version 8 added the mode `signal` of the process isolation mode.
-Version 9 added the mode `term`, and sends the hangup of a session on a terminal to the leader of the terminal alone.
+
+Version 9 added `KILL` to the command `signal`, and the command `ipcrm`, for the process isolation mode.
+Version 10 added the mode `term`, and sends the hangup of a session on a terminal to the leader of the terminal alone.
 
 Version 8 added the command `signal`, with which the process isolation mode stops and continues all processes of a sandbox in one step.
 Version 8 also changed the launcher of that mode. It starts its program in the directory of its spec.
@@ -646,7 +648,7 @@ It finds a program name without a slash on the `PATH` of the spec.
 
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon compares the value in one place: `Manager.leadsTerminal` asks the `version` mode at the first session on a terminal of each container.
-A helper of 9 or later gets the program of that session under `term`, and an earlier helper gets the program itself.
+A helper of 10 or later gets the program of that session under `term`, and an earlier helper gets the program itself.
 `Manager.probe` only makes sure that a line comes.
 `openKept` only makes sure that `FrameHello` contains valid JSON.
 
