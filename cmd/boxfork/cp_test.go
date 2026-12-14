@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -397,6 +399,36 @@ func TestCpOutNamesWhatIsInTheWayOfTheDirectory(t *testing.T) {
 	}
 	if now := inside(t, home); !reflect.DeepEqual(now, before) {
 		t.Errorf("the refused copies changed the directory from %v to %v", before, now)
+	}
+}
+
+// A write of the copy that fails names the destination, and not the
+// temporary file beside it, which the person never named. A limit on the
+// size of a file makes each write past it fail with EFBIG, as a full disk
+// makes it fail with ENOSPC; the Go runtime ignores the SIGXFSZ that comes
+// with it.
+func TestCpOutNamesTheDestinationWhenAWriteFails(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "big.bin", strings.Repeat("x", 64<<10))
+	home := t.TempDir()
+	dst := filepath.Join(home, "big.bin")
+	// ulimit -f counts blocks of 512 bytes, or of 1024 in bash: one block is
+	// far below the 64 KiB of the file.
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -f 1 && exec "$0" "$@"`, os.Args[0], "cp", id+":"+src, dst)
+	cmd.Env = c.env
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("cp with a limit on the size of a file ended with %v: %q", err, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "writing "+dst+": file too large") || strings.Contains(errOut.String(), ".boxfork-") {
+		t.Errorf("the message does not name the destination %s and only that: %q", dst, errOut.String())
+	}
+	if left := inside(t, home); len(left) != 0 {
+		t.Errorf("the failed copy left %v", left)
 	}
 }
 

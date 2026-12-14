@@ -521,9 +521,14 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	if err := tmp.Close(); cerr == nil {
 		cerr = err
 	}
+	// A write or a close of the temporary file that fails, for example on a
+	// full disk, is a failure of the destination that the person named.
+	var werr *fs.PathError
 	switch {
 	case cerr != nil && p.late.Load():
 		return fmt.Errorf("%s of the sandbox stopped after %s, and nothing more arrived for %v", shown(from), count.Of(int(n), "byte", "bytes"), lim.stall)
+	case errors.As(cerr, &werr) && werr.Path == tmpName:
+		return fmt.Errorf("writing %s: %v", to, werr.Err)
 	case cerr != nil:
 		return fmt.Errorf("copying %s of the sandbox: %s", shown(from), shown(cerr.Error()))
 	case n > lim.bytes:
