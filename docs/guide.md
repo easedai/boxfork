@@ -217,7 +217,7 @@ The sandbox starts its own shell: `bash` where the image has it, else `sh`.
 To start a different program, put it after two dashes: `boxfork shell "$sb" -- top`.
 The program must be in the image. The default image, `ubuntu:24.04`, has `top`, but it has no `python3`.
 
-For a program that is not there, the helper of the sandbox writes one line, and `boxfork shell` ends with the status 127:
+For a program that is not there, boxfork writes one line, and `boxfork shell` ends with the status 127:
 
 ```
 boxfork: the program "python3" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path

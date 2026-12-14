@@ -184,7 +184,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it, or the daemon cannot reset it. The message tells you what to change. A sandbox of another isolation than the daemon has now is an example. | Yes. The sandbox stays as it was: suspended with its files, or in its container. | Do what the message says, for example make the volume again, or start the daemon with the isolation of the sandbox. Or kill the sandbox. |
 | `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
-| `not_started` | 409 | The sandbox did not start the helper of boxfork, so nothing ran. The engine answered the start of the helper with an error, or the stream of the helper ended before its first frame or its first answer line. For words about processes or memory, the message is `the sandbox could not start a process: it is at its limit of processes (<n>). End some of its processes, or start the daemon with a higher --pids-limit.` Else it is `the sandbox could not start the helper of boxfork, so nothing ran.` The words of the engine or of the sandbox follow, in quotation marks, after `The engine or the sandbox said:`. A program that does not start is not this code: see [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start). | Yes. Nothing of the command, the file operation or the session started. | End processes of the sandbox, or start the daemon with a higher `--pids-limit`. See [The helper of boxfork does not start](../troubleshooting.md#the-helper-of-boxfork-does-not-start). |
+| `not_started` | 409 | The sandbox did not start the helper of boxfork, so nothing ran. The engine answered the start of the helper with an error, or the stream of the helper ended before its first frame or its first answer line. A port bridge whose helper gives no valid first answer gets this code too. The message names the limit of processes only when the engine says that the sandbox is at it: `the sandbox could not start a process: it is at its limit of processes: it has <n>, and its limit is <m>. End some of its processes, or start the daemon with a higher --pids-limit.` Else it is `the engine could not start a process in the sandbox, so nothing ran.` The words of the engine or of the sandbox follow, in quotation marks, after `The engine or the sandbox said:`. The second message then ends with `The machine or the container that runs the daemon can be at a limit of its own`. A program that does not start is not this code: see [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start). | Yes. Nothing of the command, the file operation or the session started. | End processes of the sandbox, or start the daemon with a higher `--pids-limit`. See [The helper of boxfork does not start](../troubleshooting.md#the-helper-of-boxfork-does-not-start). |
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
@@ -633,7 +633,7 @@ Status codes:
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 503 | `daemon_stopping` | The daemon stopped while the command ran, and it ended the command. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
-| 409 | `not_started` | The sandbox did not start the helper that runs the command. For example, the sandbox is at its limit of processes. Nothing of the command started. A command with a stream gets an `error` event with this code. |
+| 409 | `not_started` | The sandbox did not start the helper that runs the command. For example, the sandbox is at its limit of processes. Nothing of the command started. A command with a stream gets an `error` event with this code. At the limit, a command without a stream still runs where the kept connection of the sandbox is open: that connection needs no new process. |
 | 502 | `gpu_check_failed` | The new container failed its GPU check. The sandbox stays suspended, with its files. |
 
 #### The answer without a stream
@@ -647,7 +647,7 @@ The daemon waits until the command ends. Then it answers with these fields:
 | `exit_code` | integer | The exit code of the command. For a command that a signal ended, 128 plus the number of the signal. For a program that the helper cannot start, 127 or 126, as a shell gives: see [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start). A command with `error` never has 0. |
 | `signal` | string | The signal that ended the command, for example `SIGKILL`. Absent when no signal ended it. |
 | `timed_out` | boolean | `true` if the time limit ended the command. Absent when `false`. |
-| `error` | string | The sentence of the helper about why the command did not start. Absent when the command started. For example, a program that is not in the sandbox gives `the program "<name>" is not in the sandbox:` and where to get it, with the image of the sandbox. [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start) gives each sentence. The words from the sandbox in it have a maximum of 200 characters and no control character. A sandbox that a build before 0.5.0 made keeps the helper of that build. Its `exit_code` is then 127 for each cause, and `error` has the words of that helper, until a reset or a wake gives it the helper of this build. |
+| `error` | string | The sentence about why the command did not start. Absent when the command started. For example, a program that is not in the sandbox gives `the program "<name>" is not in the sandbox:` and where to get it. [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start) gives each sentence. The words from the sandbox in it have no control character and no format character. A sentence that the helper makes from a fixed text and paths keeps a maximum of 4096 characters, the length of a path. Other words of the sandbox keep a maximum of 200 characters. A sandbox that a build before 0.5.0 made keeps the helper of that build. Its `exit_code` is then 127 for each cause, and `error` has the words of that helper, until a reset or a wake gives it the helper of this build. |
 | `truncated` | boolean | `true` if an output was longer than the limit. Absent when `false`. |
 
 The daemon keeps the first 4 MiB of `stdout` and the first 4 MiB of `stderr`. It drops the remainder and sets `truncated`.
@@ -789,21 +789,28 @@ The daemon also sets `TERM` to `xterm-256color`, unless `env` gives a value for 
 
 The daemon starts the program on a terminal of the engine.
 The program thus sees its input as a terminal, and the keys that end or stop a program work.
-On Docker, the engine starts the command `start` of the helper, which enters `cwd`, finds the program and replaces itself with the program.
-The program thus has the process, the terminal and the signals that the engine gave. The bytes of the session do not go through the helper.
-A sandbox that an earlier build started has a helper without that command, so the engine starts the program itself.
+
+On Docker and on Podman, the daemon first asks the helper of the sandbox to look at the program.
+The look is one short call of the helper, as the user of the session, with `cwd`, the program and the `PATH` of the session.
+The `PATH` is the one in `env`, or else the `PATH` of the sandbox.
+If the look finds no fault, the engine starts the program directly. The program thus has the process, the terminal and the signals that the engine gave.
+The bytes of the session do not go through the helper.
 
 #### A program that cannot start
 
 The daemon does not refuse a session for a fault of its program.
 A program that is not there, cannot be executed, or cannot start in `cwd` gets a session as each program does.
-The helper writes `boxfork:` and one sentence about the cause on the error output of the program, and the exit frame has 127 or 126.
+The error output of the session gets `boxfork:` and one sentence about the cause, and the exit frame has 127 or 126.
+With a terminal, the line goes on the terminal and ends with a carriage return.
 [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start) gives each cause and each sentence.
 
-- On Docker, the command `start` of the helper writes the sentence.
-- On Kubernetes, the helper of the session writes it. In the process isolation mode, the launcher writes it.
-- On Docker, a sandbox that an earlier build started gives the words of the engine, for example `OCI runtime exec failed: ...`, and the status of the engine.
-  So does a session whose command `start` the engine cannot start, for example at the limit of processes. The daemon does not read these words.
+- On Docker, the look finds the fault before the start, and the daemon writes the sentence. The engine starts nothing.
+- On Kubernetes, the helper of the session writes it. In the process isolation mode, the launcher writes it. Both look after the failure.
+- On Docker, the look leaves a program for another CPU to the kernel, because an emulator can run it.
+  The engine then starts the program. If it cannot, the session gets the words and the status of the engine.
+  So does a program that the kernel refuses for a cause that the look does not name.
+- If the look cannot run, the engine starts the program. Examples are a helper that the sandbox cannot start at its limit of processes, and a helper of an earlier build.
+  If the engine then cannot start the program, the session gets the words of the engine, for example `OCI runtime exec failed: ...`, and the status of the engine. The daemon does not read these words.
 
 #### The frames
 
@@ -978,7 +985,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
-| 409 | `not_started` | The engine answered the start of the session with an error, so no program started. In the process isolation mode, a sandbox at its limit of processes gives it. A program in `argv` or a directory in `cwd` that is not there is not a refusal: see [A program that cannot start](#a-program-that-cannot-start). |
+| 409 | `not_started` | The engine answered the start of the session with an error, so no program started. In the process isolation mode, a sandbox at its limit of processes gives it. A session on Docker does not get this code, because no helper is in it. A program in `argv` or a directory in `cwd` that is not there is not a refusal: see [A program that cannot start](#a-program-that-cannot-start). |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 502 | `gpu_check_failed` | The sandbox was suspended, and the new container failed its GPU check. The sandbox stays suspended, with its files. |
@@ -2198,9 +2205,14 @@ The CLI and the SDKs speak HTTP/1.1.
 - No run carried a terminal session or a port bridge through a control service to the API service of a Kubernetes cluster yet.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The client then reads the end after TCP keep-alive finds it. A probe on Linux lost no reset.
 - A device on the way can end a connection with an ordinary end, and not with a reset. The client of a bridge then reads an ordinary end.
-- Live runs read the command `start` of the helper and each sentence of a program that did not start.
+- Live runs of an earlier build of this release read each sentence of a program that did not start.
   They ran on Docker with gVisor, on Docker with runc, on Podman on macOS and in the process isolation mode.
-  They read the sentences through the API, the CLI, the Python SDK and the tools. `journey.sh` 6a and `process.sh` 12a hold a part of them. Nobody read them on Kubernetes.
-- A live run at the limit of processes on runc gave `not_started` to a command with a stream, to the file calls and to `boxfork exec`.
-  A terminal session there got the words and the status of the engine: 128 with the words of runc, or 2 with the trace of the Go runtime of the helper.
+  They read the sentences through the API, the CLI, the Python SDK and the tools.
+  That build started the program of a session on Docker through a command of the helper, and not after a look. Its sentence for a command named the image.
+- The look before a session ran in unit tests. `journey.sh` 6a and `process.sh` 12a check a part of the sentences. Nobody read them on Kubernetes.
+- At the limit of processes on runc, a live run of that build gave `not_started` to a streamed command, the file calls and `boxfork exec`.
+  A terminal session there started through the command of the helper. It got 128 and the words of runc, or 2 and the trace of the Go runtime.
+  [Decision 49](../decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives why a session on Docker now starts without the helper.
   Under gVisor, a sandbox at its limit of processes ends. Each call then gets the error of the engine for a container that does not run.
+- The count of processes that the engine gives has no unit test on Docker or in the process isolation mode. The unit tests take it from the test engine.
+  `process.sh` 12a checks the message at the limit in the process isolation mode. On Docker, no proof script fills the limit of processes.

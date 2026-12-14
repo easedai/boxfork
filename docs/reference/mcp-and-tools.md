@@ -928,6 +928,7 @@ A program that no directory of the `PATH` holds thus gives `exit_code` 127, and 
 
 The sandbox can fail to start the helper of boxfork, for example at its limit of processes.
 The result is then `failed` with `The call failed:` and the message of `not_started`.
+At the limit, the tool still runs a command while the kept connection of the sandbox is open, because that connection needs no new process.
 
 Example arguments and result text:
 
