@@ -435,23 +435,25 @@ func (l *sessionLink) endAll(prog *sessionProg) {
 		//
 		// A nested shell can still be busy with its job when the program
 		// ends: it then reads later, or sets its own mode of the terminal
-		// again. So the end comes again while a group of the session holds
-		// the foreground, endRounds times at most.
+		// again. So the end comes again while a process that the hangup
+		// found in the foreground, or that waits for it, is there, endRounds
+		// times at most. gVisor forgets the foreground once the leader of
+		// the session ended, so the hangup keeps that record.
 		canonical, left := true, true
 		for round := 0; round < endRounds && left; round++ {
 			canonical = endTypedInput(prog.term, prog.replica)
 			time.Sleep(endRound)
-			left = prog.lead.foregroundLeft()
+			left = len(prog.lead.heldLeft()) > 0
 		}
-		// A program that holds the foreground in a mode that is not
-		// canonical still waits for a key that never comes: a nested shell
-		// under readline, or one that ignores SIGHUP. On Linux its read
-		// gives the end, and it ends. No end reaches it here without a key,
-		// so it and the leader are ended (decision 45). A program in
-		// canonical mode that ignores SIGHUP and does not read its terminal
-		// keeps running, as on Linux. The timeout of the sandbox ends it.
+		// Such a process in a mode that is not canonical still waits for a
+		// key that never comes: a nested shell under readline, or one that
+		// ignores SIGHUP. On Linux its read gives the end, and it ends. No
+		// end reaches it here without a key, so it is ended (decision 45).
+		// A program in canonical mode that ignores SIGHUP and does not read
+		// its terminal keeps running, as on Linux. The timeout of the
+		// sandbox ends it.
 		if left && !canonical {
-			prog.lead.endForeground(prog.proc)
+			prog.lead.endHeld()
 		}
 		os.Exit(128 + int(syscall.SIGHUP))
 	}

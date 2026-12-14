@@ -295,3 +295,49 @@ func TestTheSignalsOfAProcessReadTheStatusFile(t *testing.T) {
 		t.Fatal("a status file without the signals gave no error")
 	}
 }
+
+// A hangup keeps the foreground and the processes of the session that wait
+// for it: here the job 80 in the foreground of a nested shell, 70, under
+// sh -c, 60, under the leader, 50. The job of the nested shell in the
+// background, 81, and a job under nohup, 90, are not held. gVisor forgets
+// the foreground once the leader ended, so the record comes from the
+// hangup.
+func TestAHangUpHoldsTheForegroundAndTheShellsThatWaitForIt(t *testing.T) {
+	t50 := terminal{sid: 50, tty: 34816, self: 9}
+	procs := []proc{
+		{pid: 50, ppid: 1, pgrp: 50, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 100},
+		{pid: 60, ppid: 50, pgrp: 60, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 200},
+		{pid: 70, ppid: 60, pgrp: 70, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 300},
+		{pid: 80, ppid: 70, pgrp: 80, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 400},
+		{pid: 81, ppid: 70, pgrp: 81, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 410},
+		{pid: 90, ppid: 50, pgrp: 90, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 500},
+	}
+	held := heldAt(procs, t50, foreground(procs, t50))
+	var pids []int
+	for _, h := range held {
+		pids = append(pids, h.pid)
+	}
+	slices.Sort(pids)
+	if !slices.Equal(pids, []int{50, 60, 70, 80}) {
+		t.Fatalf("the hangup held %v, want the foreground and the shells that wait for it, 50, 60, 70 and 80", pids)
+	}
+	// Later the leader, sh -c and the job ended. A new process of the
+	// session got the number 60, and only 70 is still the process of before.
+	later := []proc{
+		{pid: 60, ppid: 70, pgrp: 60, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 900},
+		{pid: 70, ppid: 1, pgrp: 70, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 300},
+		{pid: 81, ppid: 70, pgrp: 81, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 410},
+	}
+	if left := stillHeld(later, t50, held); !slices.Equal(left, []int{70}) {
+		t.Fatalf("still held %v, want the nested shell, 70", left)
+	}
+}
+
+// The start time of a process, field 22 of its stat file, tells it from a
+// later process with its number.
+func TestTheStartTimeOfAProcessReadsTheStatFile(t *testing.T) {
+	p, ok := parseStat(1, []byte("1 (x) S 0 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 12345 100"))
+	if !ok || p.start != 12345 {
+		t.Fatalf("read %+v, %v; want the start time 12345", p, ok)
+	}
+}

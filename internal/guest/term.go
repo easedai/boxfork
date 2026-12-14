@@ -211,6 +211,9 @@ type termLeader struct {
 	mu     sync.Mutex
 	t      terminal
 	hungUp bool
+	// held is what the hangup found in the foreground, and the processes
+	// of the session that wait for it: see heldAt.
+	held []heldProc
 }
 
 // terminal gives the terminal, read where it is not known yet. A leader
@@ -241,6 +244,9 @@ func (l *termLeader) hangUp(leader *os.Process) {
 	var fg []int
 	if procs, err := procTable(t.dir); err == nil {
 		fg = foreground(procs, t)
+		l.mu.Lock()
+		l.held = heldAt(procs, t, fg)
+		l.mu.Unlock()
 	}
 	// Through the process, which knows when it was collected: its number is
 	// then nobody's to signal.
@@ -254,28 +260,69 @@ func (l *termLeader) hangUp(leader *os.Process) {
 	}
 }
 
-// foregroundLeft says whether a group that is alive holds the foreground
-// of the terminal.
-func (l *termLeader) foregroundLeft() bool {
-	t, _ := l.terminal()
-	procs, err := procTable(t.dir)
-	if err != nil {
-		return false
-	}
-	return len(foreground(procs, t)) > 0
+// heldProc is a process that a hangup found, with its start time: a later
+// process with its number is not it.
+type heldProc struct {
+	pid   int
+	start uint64
 }
 
-// endForeground ends the leader of the terminal and the processes of the
-// group in its foreground with SIGKILL, each through a process that is
-// alive and on the terminal at this moment.
-func (l *termLeader) endForeground(leader *os.Process) {
+// heldAt gives the processes of the group in the foreground at a hangup,
+// fg, and each process of the session that is a parent of one of them, up
+// to the leader: a nested shell, su, or a program that runs a shell, which
+// wait for the foreground. On Linux each of them reads the end of the
+// terminal once its child ended. A job in the background of a nested shell
+// is not one of them.
+func heldAt(procs []proc, t terminal, fg []int) []heldProc {
+	byPID := make(map[int]proc, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	seen := map[int]bool{}
+	var held []heldProc
+	for _, pid := range fg {
+		for p, ok := byPID[pid]; ok && !seen[p.pid] && p.sid == t.sid && p.alive() && p.pid != t.self; p, ok = byPID[p.ppid] {
+			seen[p.pid] = true
+			held = append(held, heldProc{p.pid, p.start})
+		}
+	}
+	return held
+}
+
+// stillHeld gives the processes of held that are alive now, in the session
+// and with the same start time.
+func stillHeld(procs []proc, t terminal, held []heldProc) []int {
+	byPID := make(map[int]proc, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	var left []int
+	for _, h := range held {
+		if p, ok := byPID[h.pid]; ok && p.alive() && p.sid == t.sid && p.start == h.start {
+			left = append(left, h.pid)
+		}
+	}
+	return left
+}
+
+// heldLeft gives the processes that the hangup found and that are still
+// there.
+func (l *termLeader) heldLeft() []int {
 	t, _ := l.terminal()
-	leader.Signal(syscall.SIGKILL)
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
 	procs, err := procTable(t.dir)
 	if err != nil {
-		return
+		return nil
 	}
-	for _, pid := range foreground(procs, t) {
+	return stillHeld(procs, t, held)
+}
+
+// endHeld ends with SIGKILL the processes that the hangup found and that
+// are still there.
+func (l *termLeader) endHeld() {
+	for _, pid := range l.heldLeft() {
 		syscall.Kill(pid, syscall.SIGKILL)
 	}
 }
@@ -463,6 +510,9 @@ func stopOf(st sigState, sig syscall.Signal, first bool) int {
 type proc struct {
 	pid, ppid, pgrp, sid, tty, tpgid int
 	state                            byte
+	// start is the start time of the process, field 22; 0 where the file
+	// does not give it.
+	start uint64
 }
 
 // alive says whether the process runs or is stopped: an ended process
@@ -514,7 +564,11 @@ func parseStat(pid int, raw []byte) (proc, bool) {
 		}
 		n[k] = v
 	}
-	return proc{pid: pid, state: f[0][0], ppid: n[0], pgrp: n[1], sid: n[2], tty: n[3], tpgid: n[4]}, true
+	p := proc{pid: pid, state: f[0][0], ppid: n[0], pgrp: n[1], sid: n[2], tty: n[3], tpgid: n[4]}
+	if len(f) > 19 {
+		p.start, _ = strconv.ParseUint(string(f[19]), 10, 64)
+	}
+	return p, true
 }
 
 // onTerminal gives the processes of the session of t that are alive and
