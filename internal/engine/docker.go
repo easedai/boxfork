@@ -906,16 +906,20 @@ func (d *Docker) execInfo(ctx context.Context, execID string) (execInfo, error) 
 // stream is handed back only once its process started; an exec that ended
 // without one is a NotStarted with those words, read with read.
 //
-// An engine that cannot say, or that has not started the process in the
-// wait, gets the stream handed back as before.
+// An engine that cannot say, that gives no process id, or that has not
+// started the process in the wait, gets the stream handed back as before.
 func (d *Docker) execStarted(ctx context.Context, execID string, conn net.Conn, read func([]byte) (int, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for {
 		st, err := d.execInfo(ctx, execID)
 		switch {
-		case err != nil, st.Running, st.Pid != 0:
+		case err != nil, st.Pid != 0:
+			// Running alone does not say that the process started: Docker
+			// marks an exec running before it starts its process.
 			return nil
+		case st.Running:
+			// The start is under way.
 		case st.ExitCode != nil && *st.ExitCode < 126:
 			// A program that ran and ended before this asked, on an engine
 			// that gives no process id. Docker gives an exec that it could

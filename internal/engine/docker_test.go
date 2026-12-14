@@ -51,8 +51,9 @@ type fakeAPI struct {
 	// execNotStarted is the words of a runtime that could not start the
 	// process of the exec: the engine writes them where the output goes,
 	// ends the stream, and gives the exec the status 127 and no process.
-	execNotStarted string
-	requests       []string
+	execNotStarted     string
+	execNotStartedSeen int
+	requests           []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
 	volumes     map[string]map[string]string
@@ -352,6 +353,16 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notStarted := f.execNotStarted != ""
 		f.mu.Unlock()
 		if notStarted {
+			// Docker marks the exec running before it tries the process, and
+			// a first look can come then.
+			f.mu.Lock()
+			first := f.execNotStartedSeen == 0
+			f.execNotStartedSeen++
+			f.mu.Unlock()
+			if first {
+				io.WriteString(w, `{"ID":"e1","Running":true,"Pid":0}`)
+				return
+			}
 			io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":127,"Pid":0}`)
 			return
 		}
@@ -363,10 +374,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		// A process that still runs has no exit code yet, as the engine has it.
 		if running {
-			io.WriteString(w, `{"ID":"e1","Running":true}`)
+			io.WriteString(w, `{"ID":"e1","Running":true,"Pid":42}`)
 			return
 		}
-		io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":7}`)
+		io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":7,"Pid":42}`)
 
 	case p == "/exec/e1/start":
 		if r.Header.Get("Upgrade") != "tcp" {
