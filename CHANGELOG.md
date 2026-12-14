@@ -227,6 +227,27 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- A program that a sandbox does not have is one error on each engine and through each client: `the program "make" is not in the sandbox`, with the image.
+  A directory in `cwd` that is not there gives `the directory "/src" is not in the sandbox`, and not `fork/exec /bin/bash: no such file or directory`.
+  Before, Docker gave a session the words of the runtime (`OCI runtime exec failed: ...`) on the standard output, with the status 127.
+  Now `boxfork shell` and `boxfork run` write the error on the standard error output after `boxfork:`, with the status 1, as `boxfork exec` does.
+
+  `boxfork run` removes the sandbox of a program that never started. The API answers such a session with 409 and the new code `not_started`. A command keeps its answer 200 with `error`.
+  On Kubernetes the session still opens, and the helper writes the reason in it.
+- Sometimes the engine cannot start the helper of a sandbox, for example at its limit of processes.
+  The client then gets `the sandbox could not start a process`, the reason of the engine, and the code `not_started`.
+  Before, the daemon read the words of the engine as a frame, and said `frame too large: 1128865906 bytes`.
+- `boxfork cp <sandbox>:<file> <dir>/` makes the directory, as `mkdir -p` does, when it is not there. A copy of one file out of a sandbox names the directory that does not take the file, and not a temporary file `.boxfork-cp-*`.
+  A write into a directory of a sandbox that refuses it names that directory, and not `.boxfork-write-*`.
+- `boxfork run --no-network` works on a first run. Before, the setup had no network either, so npm and pip failed.
+  Now a setup that is not in the cache runs with a network, in a sandbox of its own. The command removes that sandbox and starts the program without a network, in a new sandbox from the snapshot of the setup. It writes one line about it.
+- A wrong API key is told that it is not the key of this daemon, and where the key is. A request with no key keeps the old message. The status stays 401 `unauthorized`.
+- Two flags that cannot go together, such as `--tty --no-tty`, give the status 2 of a wrong command line, and not 1.
+- `boxfork run --out` without `--rm` no longer says that `--rm` did not remove the sandbox.
+- The OpenAPI file gives 403 `not_permitted` on each route that can give it, and 429 with `Retry-After` on the routes of terminals and ports.
+- A count of 1 takes the singular noun, for example `at most 1 sandbox` and `1 file`.
+- `boxfork mcp` offers each tool with only the arguments that `GET /v1/tools` of the daemon gives. On a daemon of 0.4.1 or earlier, `sandbox_create` has no `isolation`.
+  The CLI, the SDKs, `boxfork mcp` and the tool kits add the version of the daemon to the refusal of a field of a newer release: `The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.`
 - The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).
   The `fetch` of Node and of Bun stopped a request that got no byte for 300 seconds. So a command that printed nothing for 5 minutes failed, and the daemon stopped it.
   This was so with a stream and without one, in the tool kit and in `runSteps`.
