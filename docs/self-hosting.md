@@ -452,9 +452,11 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.
 - The daemon replaces the waiting sandboxes of the pools, because the build changed.
 - The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
-- An upgrade from 0.4.1 or earlier keeps each volume and its data. The daemon owns each volume that a sandbox of its state file mounts or that `--volume` names.
-  It does not list a different volume of 0.4.1, because a different daemon can own it. Its log names each such volume with the flag that gives it to the daemon.
-  See [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list).
+- An upgrade from 0.4.1 or earlier keeps each volume and its data. On a Docker with one daemon, the daemon owns each volume of 0.4.1, and its log says how many it took.
+  A container, an image of a snapshot or a mark on Docker can show a second daemon. The daemon then owns only each volume that a sandbox of its state file mounts or that `--volume` names.
+  It then does not list a different volume of 0.4.1, and its log names each one with the flag that gives it to the daemon.
+
+  See [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list). The take-over happens one time, at the first start after the upgrade.
 
 [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
 
@@ -533,7 +535,7 @@ This table gives what the two daemons keep apart on Docker, and what they share:
 
 **Caution:** Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own and does not touch the volumes of the original. But it holds the sandboxes and the snapshots of before the copy, and two daemons then use them.
 
-The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does each of these checks on one Docker. [Decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
+The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does each of these checks on one Docker. [Decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 ### A GPU machine
 

@@ -1468,7 +1468,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
   It does not list, mount or delete a volume or a snapshot of the first daemon.
   The two daemons still share the network `boxfork`, the firewall chain `BOXFORK-METADATA` and the pulled images, and no code refuses the second daemon.
   A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
-- **A volume of 0.4.1 or earlier that no record names.** No daemon lists it after the upgrade, and its data stays. The administrator gives it to one daemon with `--adopt-volume`.
+- **A volume of 0.4.1 or earlier at the upgrade.** On an engine where nothing shows a second daemon, the first daemon that starts after the upgrade owns each such volume. A second daemon of 0.4.1 with no sandbox does not show.
+  Where something shows a second daemon, no daemon lists a volume that no record names, and its data stays. The administrator gives it to one daemon with `--adopt-volume`.
   Two daemons that each get it with that flag can each delete it.
 - **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
   Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.

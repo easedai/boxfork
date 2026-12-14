@@ -682,20 +682,20 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 | Section | What it proves |
 |---|---|
 | 1. The earlier build makes the sandboxes | A sandbox with a volume, a suspended sandbox with a volume, a paused sandbox, a pool of one, and a sandbox from a snapshot with a volume. `--volume` gives each sandbox one more volume, and one volume has no sandbox. Each volume holds a file of random data. The containers have the name `boxfork-<sandbox ID>` and no mark of a daemon, and the volumes the name `boxfork-vol-<name>` and no mark. |
-| 2. This build starts on them | The daemon lists each volume that a record or `--volume` names, under its old name, with the same checksum of its file. It does not list the volume that nothing names, a request for it gets 404, and the log gives the flag `--adopt-volume`. A new sandbox mounts the old volumes, and the daemon deletes one. A new volume has the mark in its name and in its label. After a start with `--adopt-volume`, the daemon lists the volume that nothing named, a sandbox reads its file, and the daemon deletes it. The sandboxes of clients keep their containers, in their states. The start gives the containers new names, and the name server of Docker no longer knows `boxfork-<ID>`. The pool makes its waiting sandbox again, as at each change of the build. Then a command, a copy of a file in and out, a terminal session, a port bridge, a snapshot, a fork, a reset, a wake and a resume work. A create of the shape of the pool gets the waiting container. Each new container has a name without an ID and the mark of the daemon. |
+| 2. This build starts on them | On this engine of one daemon, the daemon lists each volume of the earlier build under its old name, also the one that nothing names, with the same checksum of its file. Its log says that it took 5 and why. A new sandbox mounts the old volumes, and the daemon deletes two of them. A new volume has the mark in its name and in its label. The sandboxes of clients keep their containers, in their states. The start gives the containers new names, and the name server of Docker no longer knows `boxfork-<ID>`. The pool makes its waiting sandbox again, as at each change of the build. Then a command, a copy of a file in and out, a terminal session, a port bridge, a snapshot, a fork, a reset, a wake and a resume work. A create of the shape of the pool gets the waiting container. Each new container has a name without an ID and the mark of the daemon. |
 | 3. The earlier build starts again | It removes no container, each sandbox runs its commands, also those with the new names, and a kill removes each one. It lists the volumes of the earlier build that remain, with their files. |
-| 4. Containers without a record | This build leaves a container with only a name of boxfork, one with the mark of another daemon, and one of an earlier build. The earlier build leaves the first one and removes the two others. |
+| 4. Containers without a record | The earlier build wrote the state file again, so the next start of this build is a first start too, now with a container of another daemon on Docker. The daemon lists only the volume of `--volume`, its log says what shows the second daemon and gives the flag for the volume that nothing names, and a request for it gets 404. After a start with `--adopt-volume`, a sandbox reads its file. This build leaves a container with only a name of boxfork, one with the mark of another daemon, and one of an earlier build. The earlier build leaves the first one and removes the two others. |
 | End | No sandbox, no container and no volume of boxfork are left. The volumes of the earlier build that the last start does not own, the script removes with `docker volume rm`. |
 
 On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
-With the volumes of [decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 69 checks passed and none failed on the same machine, also on 14 December 2026.
+With the volumes of [decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 69 checks passed and none failed on the same machine, also on 14 December 2026.
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
 Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
 
 ### What `two-daemons.sh` proves
 
-The script proves that two daemons on one Docker keep to what each one made ([decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark)).
+The script proves that two daemons on one Docker keep to what each one made ([decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark)).
 The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found that daemon B listed and deleted a volume of daemon A, and the data of A was gone.
 
 | Section | What it proves |
@@ -708,7 +708,7 @@ The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found 
 | A restore | With A stopped, the copy takes over the volume with `--adopt-volume` and reads the file of A. It keeps the volume at a start without the flag. |
 
 On 14 December 2026, on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`, 35 checks passed and none failed.
-The build of `main` before decision 45 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.
+The build of `main` before decision 46 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.
 
 ### When you write a proof script
 

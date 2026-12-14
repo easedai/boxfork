@@ -33,16 +33,22 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A new volume has the mark of its daemon in the label `boxfork.daemon` and in its name on Docker: `boxfork-vol-<mark>-<name>`. Thus two daemons can each have a volume with the same name.
   **Change your scripts:** find a volume on Docker with `docker volume ls --filter label=boxfork.volume=<name>`, not by the name `boxfork-vol-<name>`.
 
-  **What you must do after an upgrade from 0.4.1 or earlier:** read the log of the first start.
-  The daemon owns each volume of 0.4.1 that a sandbox of its state file mounts or that `--volume` names. Such a volume keeps its name and its data.
+  **After an upgrade from 0.4.1 or earlier:** on a Docker with one daemon, you do nothing. At its first start, the daemon owns each volume of 0.4.1, and each one keeps its name and its data.
+  Its log says how many volumes it took. The daemon first makes sure that nothing on Docker shows a second daemon.
+  A container or an image of a snapshot that its state file does not name shows one, and so does a different mark.
 
-  The daemon does not list a different volume of 0.4.1, because a different daemon can own it. The log names each one, with the flag that gives it to the daemon: `--adopt-volume boxfork-vol-<name>`.
+  If something shows a second daemon, read the log of the first start. The daemon then owns only each volume of 0.4.1 that a sandbox of its state file mounts or that `--volume` names.
+  It does not list a different volume of 0.4.1, because the other daemon can own it.
+
+  The log names each such volume, with the flag that gives it to the daemon: `--adopt-volume boxfork-vol-<name>`.
   Give that flag one time for each volume that is yours. Do not make a volume with the same name before that.
   [A volume is not in the list](docs/troubleshooting.md#a-volume-is-not-in-the-list) gives the steps.
 
+  The take-over happens one time. A daemon that comes on Docker later gets none of these volumes.
+
   A copy of a data directory owns no volume of the original. A restored daemon takes over the volumes of the original with the same flag.
   A daemon of 0.4.1 or earlier does not see the volumes that this build makes. The process isolation mode and Kubernetes keep the names of their volumes.
-  [Decision 45](docs/decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
+  [Decision 46](docs/decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 - A client can ask for an empty line in the stream of a command after each 15 seconds without output, with the new header `X-Boxfork-Beat`.
   A proxy or a load balancer that ends a connection with no traffic then keeps the stream, and the command continues. For example, nginx ends such a connection after 60 seconds.

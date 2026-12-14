@@ -149,17 +149,22 @@ At start, a daemon removes each sandbox container with its own mark that is not 
 A daemon lists, mounts and deletes only its own volumes. A volume that the daemon makes has the name `boxfork-vol-<mark>-<name>` on Docker and the label `boxfork.daemon=<mark>`.
 Thus two daemons on one engine can each have a volume with the same name. A request for a volume of a different daemon gets `404 volume_not_found`, as for a volume that does not exist.
 
-A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. At the first start on a state file of 0.4.1 or earlier, the daemon owns each such volume that these name:
+A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. The first start on a state file of 0.4.1 or earlier looks at the engine.
+If nothing there shows a second daemon, the daemon owns each such volume. These things show a second daemon:
 
-- a record of the state file, that is a sandbox that mounts the volume
-- a flag `--volume`
+- a container of boxfork that no record of the state file names
+- an image of a snapshot that the state file does not name, for example of a suspended sandbox
+- a container or a volume with a different mark
 
-The daemon does not own a different volume without a mark, because a different daemon can own it. It writes a warning at each start, with the name of the volume and the flag `--adopt-volume` that gives it to the daemon.
+If something shows a second daemon, the daemon owns only some of these volumes. A record of the state file must mount the volume, or a flag `--volume` must name it.
+It does not own a different volume without a mark, because the other daemon can own it. It writes a warning at each start, with the name of the volume and the flag `--adopt-volume` that gives it to the daemon.
+The take-over happens one time: the state file then has the version `2`.
+
 A copy of a data directory owns no volume of the original. Its log names each volume with the mark of the original in the same way.
 
 In the process isolation mode and on Kubernetes, a volume keeps the name `boxfork-vol-<name>`. The folder of the engine of the process mode is in the data directory.
 The API service on Kubernetes reads only the claims of its release.
-Thus a daemon on these engines owns each volume of boxfork that it finds. See [decision 45](../decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark).
+Thus a daemon on these engines owns each volume of boxfork that it finds. See [decision 46](../decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark).
 
 ## Isolation
 

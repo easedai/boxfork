@@ -29,7 +29,7 @@ The design has three decisions:
 - **A volume is never a path on the host.** The daemon gives the engine the name of a volume, never a directory of the host.
   A client cannot use a mount to reach a file of the host.
 - **Only the volumes of the daemon are visible.** The daemon does not list, mount or delete a volume that a different program or a different daemon made.
-  [Decision 45](../decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
+  [Decision 46](../decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 A volume has no size limit. The engine stores it on the disk of the host.
 
@@ -81,14 +81,17 @@ There is no `volRecord`. The fields `volMu`, `volPending`, `volDeleting` and `ad
 An engine cannot change the labels of a volume after its create. Thus a volume of 0.4.1 or earlier keeps its name `boxfork-vol-<name>` and has no mark.
 `adoptVolumes` runs in `New` before the records and before `ensureDefaultVolumes`:
 
-1. If the state file has the version `1` and is not a copy, an earlier build wrote it. The daemon owns each volume without a mark that a record of the state file mounts or that `--volume` names.
+1. If the state file has the version `1` and is not a copy, an earlier build wrote it. `secondDaemon` then looks for a second daemon on the engine.
+   A container of boxfork without a record and without the mark of this daemon shows one. An image of a snapshot without a record shows one.
+   A volume with a different mark shows one. An engine without `engine.ImageLister` shows one, because it cannot show that the images are absent.
+2. If nothing shows a second daemon, the daemon owns each volume without a mark, with the name `boxfork-vol-<name>`. Else it owns each such volume that a record of the state file mounts or that `--volume` names.
    It adds each one to `adopted`. It also uses the records that the start drops later, because their container is gone.
-2. For each name of `--adopt-volume` (`Config.AdoptVolumes`), `adoptOne` adds the volume to `adopted`.
+3. For each name of `--adopt-volume` (`Config.AdoptVolumes`), `adoptOne` adds the volume to `adopted`.
    It refuses a volume that is not one of boxfork's. It also refuses a second volume with a name that the daemon has. A refusal is a warning, and the daemon starts.
-3. The daemon writes a warning for each other volume of boxfork without a mark. It also writes one for each volume with the mark of the original of a copied data directory.
+4. The daemon writes a warning for each other volume of boxfork without a mark. It also writes one for each volume with the mark of the original of a copied data directory.
    The field `take_over` of the warning gives the flag.
 
-The state file then has the version `2`, and the next start does step 1 no more.
+The state file then has the version `2`, and the next start does steps 1 and 2 no more.
 `settleMark` empties `adopted_volumes` when it finds a copy of the data directory: the copy owns no volume of the original.
 `DeleteVolume` removes the name from `adopted`. `createVolume` removes a name from `adopted` when the engine has no such volume any more.
 
@@ -506,7 +509,10 @@ The most important tests:
 |---|---|
 | `TestAVolumeOutlivesItsSandboxes` | The engine name and labels, the files stay after a kill, the mounts stay after a restart. |
 | `TestADaemonKeepsToItsOwnVolumes` | A second daemon does not list, mount or delete the volume of the first, and gets the answer for a volume that does not exist. Each daemon has a volume with the same name. |
-| `TestAnUpgradeTakesOverTheVolumesThatItsStateNames` | The take-over of the volumes of an earlier build that a record or `--volume` names, the warning for the others, `--adopt-volume` and its refusals. |
+| `TestAnUpgradeOnAnEngineOfOneDaemonTakesOverEachVolume` | Where nothing shows a second daemon, the take-over of each volume of an earlier build, one time only. |
+| `TestWhatShowsASecondDaemonAtAnUpgrade` | Each thing that shows a second daemon keeps the take-over to what the state file names. |
+| `TestTwoDaemonsOfAnEarlierBuildTakeNothingOfEachOther` | Two daemons of an earlier build, one with a suspended sandbox: neither upgrade takes a volume that the records of the other mount. |
+| `TestAnUpgradeTakesOverTheVolumesThatItsStateNames` | On an engine with a second daemon: the take-over of the volumes of an earlier build that a record or `--volume` names, the warning for the others, `--adopt-volume` and its refusals. |
 | `TestACopyOfADataFolderLeavesTheVolumesOfTheOriginal` | A copy does not list, mount or delete a volume of the original, and takes it over only with `--adopt-volume`. |
 | `TestTheVolumesOfAPrivateEngineStayWithTheirDataFolder` | On an engine with `PrivateVolumes`, a copy of the data directory keeps its volumes. |
 | `TestVolumeNamesAndMountPathsAreChecked` | Each rule of `volumeName` and `checkMounts`. |

@@ -689,10 +689,11 @@ The code is `DeleteSnapshot` in [internal/sandbox/snapshot.go](../internal/sandb
 A daemon lists, mounts and deletes only its own volumes. A request for a different volume gets `volume not found` (HTTP 404, `volume_not_found`).
 A volume of boxfork on Docker that no daemon lists comes from one of these:
 
-- a release of 0.4.1 or earlier, when no sandbox of the state file mounts the volume and no `--volume` names it
+- a release of 0.4.1 or earlier, if Docker showed a second daemon at the upgrade and nothing of the state named the volume
 - the data directory that this one is a copy of, for example before a restore
 - a state file that is gone, or a downgrade to 0.4.1 or earlier, because the daemon then has a new mark
 
+At the first start after the upgrade, the line `the engine shows a second daemon` gives the container, the image or the volume that showed it.
 At each start, the daemon writes a warning for each volume of the first two kinds.
 The warning starts with `this daemon does not list, mount or delete a volume`, and its field `take_over` gives the flag.
 This command lists each volume of boxfork on Docker, with its mark and its name:
