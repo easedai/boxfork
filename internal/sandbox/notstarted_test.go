@@ -163,3 +163,17 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t
 		}
 	}
 }
+
+// A program that the launcher did not start for another reason than a
+// missing file says that reason, and does not say that the program or a
+// limit is the cause.
+func TestASessionRefusedForAnotherReasonSaysThatReason(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "entering /x to start in it: permission denied", Code: 126})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Argv: []string{"pwd"}, Cwd: "/x"})
+	var ns *NotStartedError
+	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the program "pwd": entering /x to start in it: permission denied` {
+		t.Fatalf("%v (%T)", err, err)
+	}
+}

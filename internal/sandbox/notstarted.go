@@ -45,7 +45,13 @@ func (m *Manager) notStartedMsg(id, missing, program, dir, reason string) string
 	if program != "" {
 		what = "the program " + strconv.Quote(program)
 	}
-	return fmt.Sprintf("the sandbox could not start %s: %s. One cause is a sandbox at its limit of processes (%d)", what, runtimeWords(reason), m.cfg.PidsLimit)
+	msg := fmt.Sprintf("the sandbox could not start %s: %s", what, runtimeWords(reason))
+	if !strings.Contains(strings.ToLower(reason), "permission denied") {
+		// The words of the runtime seldom say it: Docker gave "procReady
+		// not received" to a sandbox at that limit.
+		msg += fmt.Sprintf(". One cause is a sandbox at its limit of processes (%d)", m.cfg.PidsLimit)
+	}
+	return msg
 }
 
 // programsOf says where the programs of a sandbox come from, for a program
