@@ -186,7 +186,7 @@ flowchart LR
 
 | From | To | Transport | Source |
 |---|---|---|---|
-| client | daemon | HTTP or HTTPS. The API key is in `Authorization: Bearer` or in `X-API-Key`. | `Server.auth` in [internal/api/server.go](../internal/api/server.go) |
+| client | daemon | HTTP or HTTPS. The API key is in `Authorization: Bearer` or in `X-API-Key`. | `KeyCheck` in [internal/api/server.go](../internal/api/server.go) |
 | agent | MCP server | One JSON-RPC message for each line, on standard input and output. | `Server.Serve` in [internal/mcp/server.go](../internal/mcp/server.go) |
 | daemon | engine | HTTP of the Docker Engine API. The default address is `unix:///var/run/docker.sock`. | `NewDocker` in [internal/engine/docker.go](../internal/engine/docker.go) |
 | daemon | helper | The connection of one `Engine.Exec`: frames or lines on standard input and output. | [internal/guest/proto.go](../internal/guest/proto.go) |
@@ -260,8 +260,8 @@ Read the subsection for the operation that you want to change, and keep its sour
 Each request passes the same checks before it gets to the `Manager`. Thus the `Manager` never sees a caller without the key or an unknown field.
 All routes are in `Server.Handler` in [internal/api/server.go](../internal/api/server.go).
 
-1. `Server.auth` reads the API key from the request. It compares the SHA-256 of the two keys in constant time.
-2. A wrong key gets status 401. Only `GET /v1/health` needs no key.
+1. `KeyCheck.Require` reads the API key from the request. It compares the SHA-256 of the two keys in constant time.
+2. A wrong key gets status 401, and `KeyCheck` counts it for the log. Only `GET /v1/health` needs no key.
 3. `decode` reads a JSON body of a maximum of `maxJSONBody`. It refuses a field that the API does not know.
 4. The handler calls one function of the `Manager`.
 5. If the function returns an error, `Server.writeErr` selects the HTTP status and the error code from the error type.
@@ -1257,7 +1257,7 @@ The other defences protect the machine, the API and the records:
 - **Container.** `Docker.Create` sets `no-new-privileges`, removes three capabilities and sets the limits for memory, swap and processes.
 - **Network.** The network `boxfork` has traffic between containers off. `Docker.EnsureNetwork` reads the option back from the engine, and `boxfork info` shows the result.
 - **Metadata service.** `hostfw.Block` puts rules in the `DOCKER-USER` chain. The rules reject traffic from the sandbox network to the metadata addresses, but port 53 stays open ([hostfw.go](../internal/hostfw/hostfw.go)).
-- **API key.** `Server.auth` compares in constant time. `loadKey` refuses a key file that other users can read. The Go client follows no redirect, thus the key goes to no other address.
+- **API key.** `KeyCheck` compares in constant time. `loadKey` refuses a key file that other users can read. The Go client follows no redirect, thus the key goes to no other address.
 - **Requests.** `decode` refuses unknown fields and large bodies. `OneName` refuses a body that gives one field more than one time, in any case of letters.
 - **Clients that go away.** `Server.unheard` kills a sandbox when its client is gone before the answer.
 - **State file.** `save` writes a temporary file, calls `Sync` and renames.
@@ -1365,12 +1365,12 @@ Source: [internal/engine/process](../internal/engine/process), the launcher in [
 
 ### One API key
 
-- **Choice.** The daemon has one API key in the file `api-key`. `Server.auth` asks for it on each route but `GET /v1/health`.
+- **Choice.** The daemon has one API key in the file `api-key`. `KeyCheck` asks for it on each route but `GET /v1/health`.
 - **Reason.** The daemon serves one owner on one machine, and one key needs no user store.
 - **Cost.** Each client with the key sees and controls all sandboxes, and the API has no limits or records for each client.
 - **Cost.** The limits of an MCP session are in the client process (`Session.room`), so they are not a defence against a client that has the key.
 
-Source: `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `Server.auth` in [internal/api/server.go](../internal/api/server.go).
+Source: `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `KeyCheck` in [internal/api/server.go](../internal/api/server.go).
 
 ### A pool hands out sandboxes that already run
 

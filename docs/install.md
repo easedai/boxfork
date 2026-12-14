@@ -816,6 +816,7 @@ The chart uses them by default, with the version of the release as the tag.
 
 The chart makes an API key in the Secret `bf-api-key`, and it keeps the key at each upgrade.
 To use a key of your own, put it in a Secret and give `--set api.apiKey.existingSecret=<name>`.
+A client with a wrong key gets HTTP 401, and the message gives the `kubectl` command that prints the key of the API service.
 With `helm template`, as GitOps tools use it, the chart makes a new key and new logins of the registry each time.
 Thus for GitOps, make these Secrets yourself, as "Snapshots and the registry" shows.
 

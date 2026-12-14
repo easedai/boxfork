@@ -426,6 +426,13 @@ The reason is decision 8: one state file, and one writer for it.
 The API key comes from a Secret, through the variable `BOXFORK_API_KEY`. It must have a minimum of 16 characters.
 If you do not give a Secret, the chart makes a new key and keeps it at each upgrade.
 
+A daemon keeps its key in a file, but the API service has no such file.
+So the chart gives the API service the name of the Secret in `--api-key-secret`, and the key in the Secret in `--api-key-secret-key`.
+The answer to a wrong key names the two and the namespace, and gives the `kubectl` command that prints the key.
+Without `--api-key-secret`, the answer names only the variable `BOXFORK_API_KEY` of the pod.
+The API service writes the wrong keys to its log as a daemon does, a maximum of one line each minute.
+`wrongKey` in [operator/cmd/boxfork-operator/main.go](../../operator/cmd/boxfork-operator/main.go) makes the answer.
+
 The API service has no GPU allocator in this phase.
 A request for a GPU through the HTTP API gets the error "this host has no GPUs".
 A Sandbox object that kubectl makes can ask for GPUs with `gpus`.

@@ -268,6 +268,8 @@ func runAPI(args []string) error {
 	adoptEvery := fl.Duration("adopt-every", 5*time.Second, "how often Sandboxes made with kubectl are looked for")
 	snapshots := fl.Bool("snapshots", false, "save sandboxes' files as SandboxSnapshots, which the node agent puts in a registry (snapshot, fork and suspend)")
 	saveTimeout := fl.Duration("save-timeout", 10*time.Minute, "longest wait for the node agent to save a sandbox's files")
+	keySecret := fl.String("api-key-secret", "", "the Secret that $BOXFORK_API_KEY comes from: the answer to a wrong key says how to read the key there (empty: the answer names only the variable)")
+	keySecretKey := fl.String("api-key-secret-key", "api-key", "the key of --api-key-secret that holds the API key")
 	joinFlags := join.AddFlags(fl)
 	if err := parse(fl, args); err != nil {
 		return err
@@ -420,7 +422,7 @@ func runAPI(args []string) error {
 	go mgr.Watch(ctx)
 
 	srv := &api.Server{
-		Manager: mgr, Key: key, Log: log,
+		Manager: mgr, Key: key, WrongKey: wrongKey(*namespace, *keySecret, *keySecretKey), Log: log,
 		// The same policy keeps sandboxes from each other and from the
 		// metadata service's addresses, and the network was seen to enforce
 		// both what comes in and what goes out.
@@ -438,6 +440,23 @@ func runAPI(args []string) error {
 		"isolation", det.Isolation, "network_isolated", isolated, "snapshots", noSnapshots == "",
 		"sandboxes", len(mgr.List()), "version", version)
 	return serve(ctx, log, srv, ln, joinConf)
+}
+
+// wrongKey is the answer of the API service to a request with a key that is
+// not its own. The API service has no file of its key, as a daemon has: its
+// key comes from a Secret through $BOXFORK_API_KEY, and the chart names the
+// Secret and its key in the flags, so that the answer says where to read the
+// right key.
+func wrongKey(namespace, secret, key string) string {
+	const head = "the API key is not the key of this API service. "
+	if secret == "" {
+		return head + "The API service takes its key from the variable BOXFORK_API_KEY of its pod. Give that key to the client in BOXFORK_API_KEY"
+	}
+	// kubectl reads a dot in a name of jsonpath as a step into the value.
+	path := strings.ReplaceAll(key, ".", `\.`)
+	return head + fmt.Sprintf("The API service takes its key from the key %s of the Secret %s in the namespace %s. "+
+		"Give that key to the client in BOXFORK_API_KEY. This command prints it: "+
+		"kubectl -n %s get secret %s -o jsonpath='{.data.%s}' | base64 -d", key, secret, namespace, namespace, secret, path)
 }
 
 // serve serves the API on ln until ctx ends. With control set, it also joins

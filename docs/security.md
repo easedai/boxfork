@@ -896,12 +896,15 @@ Each client with the API key can do each operation, and a client without it can 
 
 ### The API key
 
-Each route but `/v1/health` needs the API key, and `auth` in [internal/api/server.go](../internal/api/server.go) does the check:
+Each route but `/v1/health` needs the API key, and `KeyCheck` in [internal/api/server.go](../internal/api/server.go) does the check:
 
 - The client sends the key as `Authorization: Bearer <key>` or as `X-API-Key`.
 - The daemon calculates the SHA-256 of the two keys and compares the results with `subtle.ConstantTimeCompare`.
   Thus the time of the comparison does not show the key or its length.
 - If the daemon has an empty key, it refuses each request.
+- Each wrong key gets the same status and the same message. The message holds nothing of the key that the client sent.
+- The daemon writes the wrong keys to its log, a maximum of one line each minute. The line gives their number and the address of the last one, and no part of a key.
+- The daemon does not stop or slow a client that sends wrong keys. The key has 24 random bytes, so there are too many possible keys for a guess.
 
 `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go) makes and reads the key:
 

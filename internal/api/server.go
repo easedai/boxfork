@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"boxfork/internal/engine"
@@ -109,8 +111,12 @@ type Server struct {
 	// GPUs is nil on a host without any.
 	GPUs *gpu.Allocator
 	// Key is the API key every request except the health check must carry.
-	Key  string
-	Info Info
+	Key string
+	// WrongKey is the answer to a request with a key that is not Key: where
+	// this server keeps its key. Empty is the answer of a daemon, whose key
+	// is a file in its data directory.
+	WrongKey string
+	Info     Info
 	// MetadataBlocked, when set, answers Info's field of that name anew for
 	// each request: the rules behind it are checked as the daemon runs.
 	MetadataBlocked func() bool
@@ -146,7 +152,9 @@ const maxJSONBody = 8 << 20
 
 // Handler returns the API's routes. Every route but the health check needs
 // the API key.
-func (s *Server) Handler() http.Handler { return s.routes(s.auth) }
+func (s *Server) Handler() http.Handler {
+	return s.routes(NewKeyCheck(s.Key, cmp.Or(s.WrongKey, daemonWrongKey), s.Log).Require)
+}
 
 // TrustedHandler returns the same routes for requests whose sender is known
 // already: those that come through the tunnel from a control service, which
@@ -412,41 +420,111 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (s *Server) auth(next http.HandlerFunc) http.Handler { return RequireKey(s.Key, WrongKey, next) }
-
-// WrongKey answers a request whose key is not the key of the daemon: where
-// the daemon keeps its key, and how a client gets it.
-const WrongKey = "the API key is not the key of this daemon. The daemon keeps its key in the file api-key of its data directory " +
+// daemonWrongKey answers a request whose key is not the key of the daemon:
+// where the daemon keeps its key, and how a client gets it.
+const daemonWrongKey = "the API key is not the key of this daemon. The daemon keeps its key in the file api-key of its data directory " +
 	"(--data-dir: /var/lib/boxfork when root runs the daemon, else ~/.boxfork of its user). Give that key to the client in BOXFORK_API_KEY"
 
 // noKey answers a request that carries no key at all.
 const noKey = "send the API key as \"Authorization: Bearer <key>\""
 
-// RequireKey lets a request through only if it carries the API key. An empty
-// key lets nothing through. wrong is the answer to a request with a key that
-// is not this one.
+// KeyCheck lets a request through only if it carries the API key. An empty
+// key lets nothing through. It answers each other request with 401, and logs
+// the wrong keys that it refused.
 //
 // Each wrong key gets the same answer in the same time: the message names
 // nothing of the key that was sent, and only whether a key was sent at all
-// chooses it, which the sender knows.
-func RequireKey(key, wrong string, next http.HandlerFunc) http.Handler {
-	want := sha256.Sum256([]byte(key))
+// chooses it, which the sender knows. The log names no key either: only how
+// many wrong keys came, and the address of the last one.
+type KeyCheck struct {
+	want  [sha256.Size]byte
+	empty bool
+	wrong string
+	log   *slog.Logger
+	// now and after are the clock, which a test moves itself.
+	now   func() time.Time
+	after func(time.Duration, func())
+
+	mu sync.Mutex
+	// refused counts the wrong keys since the last line of the log, and
+	// from is the address of the last of them.
+	refused int
+	from    string
+	// quiet is the earliest time of the next line, and due is whether a
+	// line is set for that time.
+	quiet time.Time
+	due   bool
+}
+
+// NewKeyCheck checks for key. wrong is the answer to a key that is not this
+// one: it says where this server keeps its key. A nil log logs nothing.
+func NewKeyCheck(key, wrong string, log *slog.Logger) *KeyCheck {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &KeyCheck{
+		want: sha256.Sum256([]byte(key)), empty: key == "", wrong: wrong, log: log,
+		now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+	}
+}
+
+// Require lets through to next only the requests that carry the key.
+func (k *KeyCheck) Require(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hashing first makes the comparison take the same time whatever the
 		// length of what was sent.
 		sent := KeyOf(r)
 		got := sha256.Sum256([]byte(sent))
-		if key == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			msg := wrong
-			if sent == "" {
-				msg = noKey
-			}
-			w.Header().Set("WWW-Authenticate", `Bearer realm="boxfork"`)
-			WriteError(w, http.StatusUnauthorized, "unauthorized", msg)
+		if !k.empty && subtle.ConstantTimeCompare(got[:], k.want[:]) == 1 {
+			next(w, r)
 			return
 		}
-		next(w, r)
+		msg := noKey
+		if sent != "" {
+			msg = k.wrong
+			k.refuse(r.RemoteAddr)
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="boxfork"`)
+		WriteError(w, http.StatusUnauthorized, "unauthorized", msg)
 	})
+}
+
+// refuseEvery is the shortest time between two lines about wrong keys. A
+// program that tries keys sends thousands in a minute, and one line about
+// them says as much as thousands.
+const refuseEvery = time.Minute
+
+// refuse counts a wrong key from addr. The first one after a quiet minute
+// is logged at once. Those that come in the minute after a line are logged
+// together, in one line at the end of that minute, so none goes unlogged.
+func (k *KeyCheck) refuse(addr string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.refused++
+	k.from = addr
+	switch now := k.now(); {
+	case k.due:
+		// The line that is set counts this one too.
+	case now.Before(k.quiet):
+		k.due = true
+		k.after(k.quiet.Sub(now), k.flush)
+	default:
+		k.line(now)
+	}
+}
+
+// flush writes the line that refuse set for the end of a minute.
+func (k *KeyCheck) flush() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.due = false
+	k.line(k.now())
+}
+
+func (k *KeyCheck) line(now time.Time) {
+	k.log.Warn("requests with a wrong API key were refused", "count", k.refused, "last_from", k.from)
+	k.refused, k.from = 0, ""
+	k.quiet = now.Add(refuseEvery)
 }
 
 // KeyOf returns the key a request carries: the one in "Authorization:

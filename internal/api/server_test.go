@@ -242,6 +242,121 @@ func TestAWrongKeyIsToldWhereTheKeyOfTheDaemonIs(t *testing.T) {
 	}
 }
 
+// A program that tries keys gets the same answer to each wrong key, and the
+// log gets at most one line a minute about them: how many came since the
+// line before, and the address of the last one. A wrong key in the minute
+// after a line is in the line at the end of that minute. The log holds no
+// part of any key.
+func TestTheLogCountsTheWrongKeysOfAMinuteInOneLine(t *testing.T) {
+	var log bytes.Buffer
+	k := NewKeyCheck(testKey, "the key is not the key of this test", slog.New(slog.NewTextHandler(&log, nil)))
+	start := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	now := start
+	k.now = func() time.Time { return now }
+	var due func()
+	var dueIn time.Duration
+	k.after = func(d time.Duration, f func()) {
+		if due != nil {
+			t.Fatal("a second line was set while one was set")
+		}
+		due, dueIn = f, d
+	}
+	h := k.Require(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	send := func(from, key string) (int, string) {
+		req := httptest.NewRequest("GET", "/v1/info", nil)
+		req.RemoteAddr = from
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	lines := func() []string {
+		if log.Len() == 0 {
+			return nil
+		}
+		return strings.Split(strings.TrimRight(log.String(), "\n"), "\n")
+	}
+	saysCount := func(line string, n int, from string) bool {
+		return strings.Contains(line, "level=WARN") && strings.Contains(line, "wrong API key") &&
+			strings.Contains(line, fmt.Sprintf(" count=%d ", n)) && strings.HasSuffix(line, " last_from="+from)
+	}
+
+	status, wrong := send("192.0.2.1:40000", "abx_guess_00000")
+	if status != http.StatusUnauthorized || !strings.Contains(wrong, "not the key of this test") {
+		t.Fatalf("the first wrong key got %d %s", status, wrong)
+	}
+	if l := lines(); len(l) != 1 || !saysCount(l[0], 1, "192.0.2.1:40000") {
+		t.Fatalf("the first wrong key is not logged at once as one of 192.0.2.1:40000: %q", l)
+	}
+
+	// 33,600 more wrong keys in the minute, one each millisecond, among
+	// requests with the key and requests with no key.
+	const guesses = 33600
+	last := ""
+	for i := 1; i <= guesses; i++ {
+		now = now.Add(time.Millisecond)
+		last = fmt.Sprintf("198.51.100.%d:%d", i%250, 20000+i%40000)
+		if status, body := send(last, fmt.Sprintf("abx_guess_%05d", i)); status != http.StatusUnauthorized || body != wrong {
+			t.Fatalf("wrong key %d got %d %s, want the answer of the first one", i, status, body)
+		}
+		if i%1000 == 0 {
+			if status, _ := send("203.0.113.9:30000", testKey); status != http.StatusNoContent {
+				t.Fatalf("the key got %d", status)
+			}
+			if status, _ := send("203.0.113.9:30000", ""); status != http.StatusUnauthorized {
+				t.Fatalf("no key got %d", status)
+			}
+		}
+	}
+	if l := lines(); len(l) != 1 {
+		t.Fatalf("the wrong keys of the minute after a line added lines before its end:\n%s", strings.Join(l, "\n"))
+	}
+	if due == nil || dueIn != time.Minute-time.Millisecond {
+		t.Fatalf("the line of the minute is set in %v (set: %v), want at the end of the minute after the first line", dueIn, due != nil)
+	}
+
+	now = start.Add(time.Minute)
+	f := due
+	due = nil
+	f()
+	if l := lines(); len(l) != 2 || !saysCount(l[1], guesses, last) {
+		t.Fatalf("the line at the end of the minute is not %d wrong keys, the last of %s: %q", guesses, last, l)
+	}
+
+	// No wrong key for two minutes: no line is set, and none is written.
+	now = now.Add(2 * time.Minute)
+	if due != nil || len(lines()) != 2 {
+		t.Fatalf("a line is set or written with no wrong key: %v, %q", due != nil, lines())
+	}
+	// The next wrong key is logged at once again.
+	if status, body := send("[2001:db8::5]:443", "k"); status != http.StatusUnauthorized || body != wrong {
+		t.Fatalf("a short wrong key got %d %s", status, body)
+	}
+	if l := lines(); len(l) != 3 || !saysCount(l[2], 1, "[2001:db8::5]:443") || due != nil {
+		t.Fatalf("a wrong key after a quiet minute is not logged at once: %q", l)
+	}
+
+	if text := log.String(); strings.Contains(text, "guess") || strings.Contains(text, "abx_") || strings.Contains(text, " k ") {
+		t.Errorf("the log holds a part of a key:\n%s", text)
+	}
+}
+
+// The daemon logs the wrong keys that it refuses, in its own log.
+func TestTheDaemonLogsAWrongKey(t *testing.T) {
+	var log logged
+	c := newServer(t, func(s *Server) { s.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	bad := &client{t: t, base: c.base, key: "abx_wrong_wrong_wrong"}
+	if status, _ := bad.do("GET", "/v1/sandboxes", nil); status != http.StatusUnauthorized {
+		t.Fatalf("a wrong key got %d", status)
+	}
+	text := log.String()
+	if !strings.Contains(text, `msg="requests with a wrong API key were refused" count=1 last_from=127.0.0.1:`) || strings.Contains(text, "abx_") {
+		t.Fatalf("the log of the daemon after a wrong key:\n%s", text)
+	}
+}
+
 func TestAnEmptyKeyAdmitsNobody(t *testing.T) {
 	c := newServer(t, func(s *Server) { s.Key = "" })
 	c.key = ""
