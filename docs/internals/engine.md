@@ -63,6 +63,13 @@ A driver that does not keep a guarantee causes a defect in the daemon, not only 
 The callers compare errors with `errors.Is`.
 A driver can wrap the three error values in its own error type.
 
+An engine can also answer two questions about the start of a program. The daemon asks for each with a type assertion, and an engine without it gets the default.
+
+| Interface | Method | What the daemon does with it | Engines |
+|---|---|---|---|
+| `DirectStart` | `StartsDirectly` | The engine starts the program of a terminal session itself, with no helper in the chain. `Manager.Shell` then asks the helper to look at the program first: see [helper.md](helper.md#the-look-before-a-terminal-session). | The Docker driver |
+| `ProcessCount` | `Processes` | It gives the count of processes of a sandbox and its limit. The daemon names the limit of processes in a message only when the count is within 8 of the limit. A limit of 0 is no limit that the engine knows. | The Docker driver, from `pids_stats` of the statistics of the container. The process engine, from the threads of the user of the sandbox. |
+
 ### What `Exec` must guarantee
 
 The helper protocol depends on these rules.
@@ -85,7 +92,7 @@ See [helper.md](helper.md).
 | `GPURequest` | GPUs for a container | `Driver` (`nvidia` or `cdi`), `DeviceIDs` |
 | `Mount` | A volume at a path | `Volume` is a volume name, never a host path. `Path`, `ReadOnly` |
 | `File` | A file for `CopyIn` | `Path`, `Mode`, `Data` |
-| `ExecSpec` | An exec to start | `Argv`, `Env`, `User`, `WorkingDir`, and `Start`: the command `start` of the helper for the program of a session. The Docker driver runs `Start` in the place of `Argv`, with no `WorkingDir`. See [helper.md](helper.md#start). |
+| `ExecSpec` | An exec to start | `Argv`, `Env`, `User`, `WorkingDir` |
 | `ExecStream` | The streams of an exec | `Stdin`, `Stdout`, `Stderr`, `Close` |
 | `Container` | The state of a container | `ID`, `Name`, `Labels`, `Running`, `Paused`, `OOMKilled`, `ExitCode`, `Runtime` |
 | `Volume` | A volume | `Name`, `Labels`, `CreatedAt` |

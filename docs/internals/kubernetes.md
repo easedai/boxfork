@@ -320,7 +320,7 @@ The engine then gives `engine.ErrHelperTooOld`, which the API answers with 409 a
 A program of the spec that cannot start is no refusal: the session opens.
 The helper writes `boxfork:` and one sentence about the cause in `FrameStderr`, and `FrameExit` has 127 or 126, as on a daemon.
 [The status of a program that did not start](../reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
-The engine does not use `ExecSpec.Start`, because the helper starts the program here already.
+The helper starts the program here and looks after a failure. So the engine is no `engine.DirectStart`, and the daemon asks for no look first.
 
 #### Bytes that wait
 

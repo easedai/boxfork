@@ -451,7 +451,6 @@ A sandbox record has the public fields of the API and these internal fields:
 | `disk` | The temporary snapshot that contains the files of a suspended sandbox. |
 | `gpu_request` | The GPUs that the sandbox gets when it wakes. |
 | `layers` | The number of image layers below the container. |
-| `helper` | The version of the helper in the container. It is absent for a sandbox that an earlier build started. |
 
 The state file does not contain environment variables. It does not contain the volumes: the engine keeps them.
 

@@ -213,7 +213,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/apitest](../internal/apitest) | Builds a daemon on the test engine, with a clock that a test can move and GPUs that are not real. | `api`, `engine`, `enginetest`, `gpu`, `sandbox`, `tools` |
 | [internal/client](../internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. It finds the address and the API key. | `api`, `count`, `gpu`, `sandbox`, `tools` |
 | [internal/count](../internal/count) | `Of` writes a number and a noun that agrees with it, for example `1 sandbox` and `2 sandboxes`, in the messages for a person. | Standard library only |
-| [internal/engine](../internal/engine) | `engine.go` has the `Engine` interface: all that the daemon needs from an engine. It also has the interfaces that one engine answers and another does not: `Killer`, `NoSessions` and `SnapshotCheck`. `docker.go` has `Docker`, which speaks the Docker Engine API. | Standard library only |
+| [internal/engine](../internal/engine) | `engine.go` has the `Engine` interface: all that the daemon needs from an engine. It also has the interfaces that one engine answers and another does not: `Killer`, `NoSessions`, `SnapshotCheck`, `DirectStart` and `ProcessCount`. `docker.go` has `Docker`, which speaks the Docker Engine API. | Standard library only |
 | [internal/engine/process](../internal/engine/process) | The engine of `--isolation process`: it makes no container. A sandbox is a folder and a Linux user of its own, and its programs are processes of the container that the daemon runs in. `box.go` has the record on disk and `Facts`, what the kernel of the machine enforces. `alloc.go` has the users and the ports, `confine.go` what each process gets, and `engine_linux.go` the `Engine` interface. | `count`, `engine`, `guest` |
 | [internal/engine/enginetest](../internal/engine/enginetest) | The test engine `Fake`: an engine in memory. An exec runs the real helper code in the test process. | `engine`, `guest` |
 | [internal/gpu](../internal/gpu) | `NvidiaSMI` reads the GPUs. `Allocator` is the GPU allocator. | Standard library only |
@@ -513,8 +513,7 @@ The command stops at its end, at its own timeout (`RunSpec.TimeoutMS`) or when t
 ### Open a terminal in a sandbox
 
 A terminal session is the one path in which the helper carries no bytes. The engine starts the program, and the daemon carries bytes both ways.
-On Docker, the engine starts the command `start` of the helper, which replaces itself with the program.
-Thus the helper can say why a program did not start.
+On Docker, the helper looks at the program before the start, so that boxfork can say why a program cannot start.
 A session runs with a terminal in the sandbox or without one; the field `tty` of the request says which.
 
 Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api/shell.go](../internal/api/shell.go), `Docker.ExecTTY` and `Docker.ExecPipes` in [internal/engine/docker.go](../internal/engine/docker.go).
@@ -528,10 +527,11 @@ Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api
 5. `Shell` calls `Engine.ExecTTY` with the size, or `Engine.ExecPipes` for a session without a terminal.
    Without a program it uses `shellArgv`, which hands the terminal to `bash` where the image has it.
 
-   For a sandbox whose `record.Helper` is 10 or more, `Shell` also gives `ExecSpec.Start`, the command `start` of the helper.
-   The Docker driver runs it in the place of the program. It enters the directory, finds the program and replaces itself with the program (`execve`).
-   If the program cannot start, the command writes `boxfork:` and one sentence on its error output.
-   It ends with 127 or 126 ([cli.md](reference/cli.md#the-status-of-a-program-that-did-not-start)).
+   On an engine that starts the program itself (`engine.DirectStart`), `Shell` first asks the helper to look (`lookFirst`, the op `look` of `fs`).
+   The look gets the program, the directory and the `PATH` of the session.
+   If it finds a fault, `Shell` opens the session on `saidStream` in the place of the exec: `boxfork:` and the sentence on the error output, and the status 127 or 126.
+   The engine then starts nothing ([cli.md](reference/cli.md#the-status-of-a-program-that-did-not-start)).
+   If the look finds no fault, or cannot run, `Shell` calls the engine, which starts the program directly, with no helper in the chain.
 6. `Docker.ExecTTY` creates the exec with `Tty` and `ConsoleSize`, starts it on a hijacked connection, and then calls `POST /exec/{id}/resize`.
    The resize is necessary: Docker with gVisor gave the terminal no size from the exec alone.
    A resize that fails after the process started gives `engine.ErrSessionStarted`, and `Manager.Shell` then sends the hangup.
@@ -876,7 +876,7 @@ The `Manager` keeps three maps of records in memory ([internal/sandbox/manager.g
 
 | Record | Map | Fields in the state file | Fields only in memory |
 |---|---|---|---|
-| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`, `workdir`. `stuck` is empty in the record: `view` finds it at each read. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`, `helper`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
+| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`, `workdir`. `stuck` is empty in the record: `view` finds it at each read. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
 | snapshot (`snapRecord`) | `Manager.snaps` | `id`, `sandbox_id`, `image`, `metadata`, `created_at`, `temporary`, `excluded_paths` | `refs`, `dying` |
 | pool (`poolRecord`) | `Manager.pools` | `id`, `image`, `snapshot`, `size`, `cpus`, `memory_mb`, `network`, `created_at`, `ready`, `last_error` | `filling`, `retryAt`, `dying` |
 
@@ -1240,8 +1240,8 @@ Source: [internal/engine/docker.go](../internal/engine/docker.go), [internal/gue
 | Size of `/etc/resolv.conf` that the helper reads | `maxResolv` | 64 KiB |
 | Length of a one-line reason from the helper | `oneLine` | 300 characters |
 | What a reader keeps of what came in the place of the first frame of a stream | `maxSaid` | 4 KiB |
-| Words of the engine or of the sandbox in a message for a client | `maxSandboxWords` in `fromSandbox` | 200 characters, with `...` at the cut, and no control character and no format character |
-| The message of the helper about a file, for a client | `maxFileMessage` in `fileMessage` | 4096 characters, the length of a path, and no control character and no format character |
+| Words of the engine or of a helper that failed, in a message for a client | `maxSandboxWords` in `fromSandbox` | 200 characters, with `...` at the cut, and no control character and no format character |
+| A sentence that the helper builds from a fixed text and paths, for a client: a refusal of a file, why a program cannot start, the interpreter of a script | `maxHelperSentence` in `helperSentence` | 4096 characters, the length of a path, and no control character and no format character |
 | Signal number | `ParseSignal` | From 1 to 64 |
 | Output of one stream that a tool gives to a model | `modelChars` | 12000 characters. The function `middle` cuts the middle of a longer output. |
 | Output of one stream that a tool keeps | `captureBytes` | 2 MiB |
@@ -1261,7 +1261,7 @@ The helper runs in the sandbox, where a program can replace it or stop it, so th
 - `capped` keeps only the first bytes of an output, up to the limit.
 - Timers (`keptHello`, `keptStall`, the waits in `askAs`) stop a wait for a helper that does not answer.
 - `cleaned` cleans each word of the helper or of the engine that goes into a message ([notstarted.go](../internal/sandbox/notstarted.go)).
-  It does so through `fromSandbox`, or through `fileMessage` for the message about a file.
+  It does so through `fromSandbox`, or through `helperSentence` for a sentence of the helper that names paths.
   Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
 
 The other defences protect the machine, the API and the records:
@@ -1401,14 +1401,16 @@ Source: [internal/sandbox/pool.go](../internal/sandbox/pool.go).
 
 ### The helper says why a program did not start
 
-- **Choice.** The helper of the sandbox starts each program, and it gives one sentence about the cause and the status of a shell, 127 or 126.
-  On Docker the program of a session starts through the command `start` of the helper.
+- **Choice.** The helper of the sandbox says why a program did not start, with one sentence and the status of a shell, 127 or 126.
+  Where the helper starts the program, it looks after the failure. On Docker the engine starts the program of a session itself, so the helper looks first.
   The daemon says one thing itself, the code `not_started`: the sandbox did not start the helper.
-- **Reason.** The helper knows that the start failed and what the kernel said. The daemon sees only bytes and a status, and a program can write each byte and end with each status.
-- **Cost.** A sandbox that an earlier build started has no `record.Helper`. Its session on Docker gives the words of the engine.
-- **Cost.** A program in the sandbox can replace the helper. It then runs in the place of the program of each new session, and it can give a wrong sentence.
+- **Reason.** The helper knows the true cause and what the kernel said. The daemon sees only bytes and a status, and a program can write each byte and end with each status.
+- **Reason.** A direct start adds no process, so a person can still open a session in a sandbox at its limit of processes.
+- **Cost.** Each session on Docker costs one more call of the helper at its open.
+- **Cost.** The helper of a sandbox that an earlier build started does not know the look. Its session on Docker gives the words of the engine.
+- **Cost.** A program in the sandbox can replace the helper. It can then give a wrong sentence, and end a session at its start.
 
-Source: [internal/guest/start.go](../internal/guest/start.go), [internal/guest/look.go](../internal/guest/look.go), [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go). [Decision 49](decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives the full record.
+Source: [internal/guest/look.go](../internal/guest/look.go), [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go). [Decision 49](decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives the full record.
 
 ### A kept connection for commands
 
