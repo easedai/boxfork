@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -218,5 +220,48 @@ func TestWordsOfTheSandboxAreCutAndHaveNoControlCharacters(t *testing.T) {
 	}
 	if n := len([]rune(got)); n > maxSandboxWords+5 || !strings.HasSuffix(got, `..."`) || !strings.HasPrefix(got, `"a 31mbcd [2Je 'f'`) {
 		t.Errorf("%q (%d characters)", got, n)
+	}
+}
+
+// A program that is there and cannot start is not called missing: the
+// message names the interpreter of a script, a directory that is a file,
+// and a file that may not be executed. The hint of the limit of processes
+// comes only with words about processes.
+func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "script")
+	if err := os.WriteFile(script, []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain")
+	if err := os.WriteFile(plain, []byte("echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{})
+		for _, tc := range []struct {
+			spec guest.RunSpec
+			want string
+		}{
+			{guest.RunSpec{Argv: []string{script}}, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
+			{guest.RunSpec{Argv: []string{plain}}, "is in the sandbox, but it is not executable"},
+			{guest.RunSpec{Cmd: "ls", Cwd: plain}, `"` + plain + `" is a file and not a directory`},
+		} {
+			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(res.Error, tc.want) || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
+				t.Errorf("kept %v, %+v: %q, want %q", idle == 0, tc.spec, res.Error, tc.want)
+			}
+		}
+	}
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "OCI runtime exec failed: exec failed: unable to start container process: exec format error: unknown", Code: 126})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Argv: []string{"sh"}})
+	if err == nil || strings.Contains(err.Error(), "limit of processes") {
+		t.Errorf("an exec format error: %v, want no hint of the limit of processes", err)
 	}
 }

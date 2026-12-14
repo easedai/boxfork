@@ -2112,7 +2112,7 @@ func TestTheLauncherSaysWhatWasMissingOnItsStatus(t *testing.T) {
 				_, err = e.ExecTTY(ctx, a, tc.spec, 80, 24)
 			}
 			var ns *engine.NotStarted
-			if !errors.As(err, &ns) || ns.Missing != tc.missing || ns.Text == "" {
+			if !errors.As(err, &ns) || ns.Why == nil || ns.Why.Missing != tc.missing || ns.Text == "" {
 				t.Errorf("%+v (pipes %v): %v, want what is missing: %s", tc.spec, pipes, err, tc.missing)
 			}
 		}
