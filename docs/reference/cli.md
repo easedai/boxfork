@@ -105,7 +105,7 @@ The client sends the key in the `Authorization` header. The client does not foll
 | 0 | The command was successful. `-h` also gives 0. |
 | 1 | The command failed. The program prints `boxfork:` and the error on the standard error output. |
 | 2 | The command line is wrong: no command, an unknown command, or a flag error in a client command or in `mcp`. |
-| other | `boxfork exec` returns the exit status of the command in the sandbox. See [`boxfork exec`](#boxfork-exec). |
+| other | `boxfork exec`, `boxfork shell` and `boxfork run` return the exit status of the program in the sandbox. See [`boxfork exec`](#boxfork-exec). 127 and 126 are also the status of a program that did not start: see [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). |
 
 A flag error in `boxfork serve` gives status 1, not 2.
 An argument that a command does not accept gives status 1 and the syntax of the command.
@@ -114,6 +114,61 @@ A client command stops when it gets the `SIGINT` signal or the `SIGTERM` signal.
 It then prints `boxfork: boxfork <command> was asked to stop` and gives status 1. Where the command knows what happens to its work, the message says it.
 The message is the same whether the signal comes before or after the answer of the daemon.
 Two commands are different: `boxfork port-forward` stops with status 0, and a program in the sandbox that ended by itself gives its own status.
+
+### The status of a program that did not start
+
+The helper of the sandbox starts each program, so it knows why a program did not start.
+It gives one sentence about the cause, and the exit status that a shell gives: 127 for a program that is not there, and 126 for a program that cannot be executed.
+The HTTP API, a terminal session and the CLI give the same number for the same cause.
+[Decision 49](../decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives the design.
+
+| Status | Cause | The sentence |
+|---|---|---|
+| 127 | No directory of the `PATH` of the sandbox holds the program. | `the program "make" is not in the sandbox:` and where to get it. The list below the table gives these words. |
+| 127 | A path names a program that is not there. The path is absolute or relative. | `the program "./run.sh" is not in the sandbox` |
+| 126 | The program has no permission to execute. | `the program "./build.sh" is in the sandbox, but it is not executable: it has no permission to execute` |
+| 126 | The program is a directory. | `"/tmp" is a directory and not a program` |
+| 126 | The program is for another CPU. | `the program "./tool" is for the CPU amd64, and the sandbox runs on arm64` |
+| 126 | The program is a script, and its interpreter is not there. A script that starts with `#!/usr/bin/env python3`, where no directory of the `PATH` holds `python3`, is the same case. | `the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. For `env`, the sentence names `"python3"`. |
+| 126 | The working directory is not there. | `the directory "/src" is not in the sandbox; make it first, or start in a directory that the sandbox has` |
+| 126 | The working directory is a file. | `"/src" is a file and not a directory, so the program cannot start in it` |
+| 126 | The user of the program cannot enter the working directory. The sentence names the user. | `the program cannot start in the directory "/root/work": the user "ubuntu" may not enter it (permission denied)` |
+| 126 | In the process isolation mode, the working directory is below the folder of the engine, and it is not the folder of the sandbox or one of its volumes. | A session gives `the program "ls" cannot start in the directory "<directory>": permission denied`. A command gives `entering <directory> to start in it: permission denied`. |
+| 126 | The kernel refused the program, or its working directory, for a different cause. | `the program "./long.sh" could not start:` and the words of the kernel. For the directory: `the program "ls" cannot start in the directory "/src":` and the words of the kernel. An example is a `#!` line that is longer than 256 bytes. The helper reads 256 bytes, and it does not name an interpreter from a part of a line. |
+
+The words after `is not in the sandbox:` tell where to get the program:
+
+- A terminal session on Docker or on Kubernetes gives `no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path`.
+- A command gives `the image ubuntu:24.04 does not have it on the PATH; install it in the sandbox, use an image that has it, or give its full path`, with the image of the sandbox.
+- In the process isolation mode, a session and a command give `no directory of the PATH of the sandbox holds it. In the process isolation mode a sandbox has the programs of the container that the daemon runs in; install it there, or give its full path`.
+
+Where each client gives the number and the sentence:
+
+| Client | The number | The sentence |
+|---|---|---|
+| `POST /v1/sandboxes/{id}/exec`, with a stream and without one | `exit_code`. The HTTP status is 200. | `error` |
+| `POST /v1/sandboxes/{id}/shell` | The exit frame. The session opens as for each program. | The program writes `boxfork:` and the sentence on its error output. |
+| `boxfork shell` and `boxfork run` | The exit status | `boxfork:` and the sentence, on the standard error output. With a terminal in the sandbox, the terminal joins the two outputs, so the line goes to the standard output. |
+| `boxfork exec` | The exit status | `boxfork: the command could not be started:` and the sentence |
+| `run` of the Python SDK and of the TypeScript SDK | None. The SDK raises `BoxforkError`. | `the command could not be started:` and the sentence |
+| `sandbox_exec` of `boxfork mcp` and of the tool kits | None. The result has the code `failed`. | `The command could not be started:` and the sentence |
+
+Rules:
+
+- A program that ran and ended with 127 or 126 gives the same status. The status alone does not say that a program did not start: only the sentence of boxfork says it.
+  A program can write each sentence and end with each status, so the daemon does not read the output or the status of a program.
+- `sandbox_exec` and a command of one argument, such as `boxfork exec sbx 'make all'`, run a shell. The shell finds the program, so a program that is not there gets 127 and the words of the shell.
+- A sandbox that an earlier build started keeps the helper of that build.
+  Its commands give 127 for each cause, with the words of that helper.
+  Its terminal sessions on Docker start without the helper, so the engine gives its own words and its own status, for example `OCI runtime exec failed: ...`.
+  A new sandbox, a fork, a reset and a wake get the helper of this build.
+- On Docker, the engine starts the command `start` of the helper, and the helper then becomes the program.
+  If the engine cannot start the helper itself, the session gets the words and the status of the engine as they are. The daemon does not read them.
+- If the sandbox cannot start the helper of boxfork for a command or a file operation, nothing ran, and no program has a status.
+  The daemon answers with the code `not_started` ([http-api.md](http-api.md#errors)), and `boxfork exec`, `boxfork shell` and `boxfork run` end with status 1.
+  The sandbox at its limit of processes is an example. See [The helper of boxfork does not start](../troubleshooting.md#the-helper-of-boxfork-does-not-start).
+
+The sentences come from `Why.Words`, `NotStarted` and `InstallInSandbox` in [internal/guest/look.go](../../internal/guest/look.go), from `InstallInProcessMode` in [internal/guest/confine.go](../../internal/guest/confine.go), and from `programsOf` in [internal/sandbox/notstarted.go](../../internal/sandbox/notstarted.go).
 
 ## `boxfork version` and `boxfork help`
 
@@ -480,9 +535,12 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   It is what removes the sandbox, and it has 30 seconds of its own.
 - A run that fails after the setup keeps the snapshot.
   The setup finished, so the next run of the recipe starts from it.
-- A session that the daemon refuses is a program that never started, so the sandbox goes.
+- A session that the daemon refuses started no program, so the sandbox goes.
+  The daemon refuses a session with `not_started` when the sandbox cannot start the helper of boxfork, for example at its limit of processes.
   A cluster on Kubernetes before 1.30 refuses each session. A control service refuses each session to a cluster of 0.4.1 or earlier.
   The run then removes the sandbox and the snapshot that it made, and writes the refusal of the daemon.
+- A program that did not start is not a refusal. It ends with 127 or 126, as each program that fails, and the run keeps the sandbox unless `--rm` is given.
+  See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start).
 
 #### What comes out of a sandbox
 
@@ -575,9 +633,9 @@ The exit status of `boxfork run`:
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
-| The program is not in the sandbox | 127 | `boxfork:` and the program, then `boxfork: the program never started, so nothing of this run is left here`. The run removes the sandbox. |
-| The program cannot be executed: no permission to execute, an interpreter that is not there, another CPU, or a directory to start in that is not there or is a file. Also: the sandbox could not start a process | 126 | `boxfork:` and the cause, then the same line. The run removes the sandbox. |
-| The program is not on the `PATH` of a sandbox of the process isolation mode | 127 | `boxfork:`, the program, and what to install in the container |
+| The daemon refused the session with `not_started`: the sandbox did not start the helper of boxfork | 1 | `boxfork: the session of the program was refused:` and the message of the daemon. The run removes the sandbox. |
+| The program did not start | 127 or 126. See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). | `boxfork:` and the sentence of the helper. Then the end is the same as for each other exit code: the three lines of the end, or with `--rm` one line that says the sandbox is removed. |
+| The program is not on the `PATH` of a sandbox of the process isolation mode | 127 | `boxfork:`, the program, and what to install in the container. The command finds this before the copy, and removes the sandbox. |
 
 #### A run in the process isolation mode
 
@@ -605,7 +663,8 @@ A run in this mode has these differences, and [cmd/boxfork/run.go](../../cmd/box
 - The command does not look for two programs, and the session finds them itself.
   These are a path with a `/` that does not start at `/`, such as `./run.sh`, which is a program of the project.
   A run whose `--env` gives `PATH` is the second case, because a value of `--env` goes into no other request.
-  The daemon refuses a session whose program it does not find, and the run ends with status 127 and removes the sandbox.
+  If the launcher of the session does not find such a program, it writes `boxfork:` and its sentence. The program then ends with 127 or 126.
+  The run then ends as for each program that fails: it keeps the sandbox, and `--rm` removes it.
 - **The project goes to `work` in the folder of the sandbox.** The folder is the `workdir` of the sandbox, and it is also the home of the program.
   An agent keeps its login and its caches in its home.
   A copy of the project in the folder itself thus mixes the project with those files, and `--out` brings them out.
@@ -708,7 +767,8 @@ The exit status of `boxfork exec`:
 | The time limit killed the command | 124 | `boxfork: the command was killed when its timeout ran out` |
 | A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
 | You stopped `boxfork exec` with a signal | 1 | `boxfork: boxfork exec was asked to stop; the daemon ends the command in the sandbox, with what it started` |
-| The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason, for example `the program "make" is not in the sandbox` or `the directory "/src" is not in the sandbox` |
+| The sandbox cannot start the program of the command | 127 or 126, the `exit_code` of the API. See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). | `boxfork: the command could not be started:` and the sentence, for example `the program "make" is not in the sandbox: the image ubuntu:24.04 does not have it on the PATH; install it in the sandbox, use an image that has it, or give its full path` |
+| The sandbox did not start the helper of boxfork, for example at its limit of processes | 1 | `boxfork:` and the message of the code `not_started` |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
 
 A command runs until it ends, until `--timeout`, or until its sandbox ends. The output of the command has no effect on these limits, and the CLI sets no time limit of its own.
@@ -751,7 +811,7 @@ Rules:
 - `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
 - On a daemon with `--isolation process`, `--cwd` must be an absolute path. The sandbox enters it as its own user.
   A directory below the folder of the engine starts nothing, except below the folder of the sandbox and its volumes.
-  The session then ends with status 1.
+  The program then does not start, and the session ends with status 126 and the sentence of the launcher.
 
   `boxfork exec --cwd` keeps to the same rule. `/`, `/tmp` and each other directory are permitted.
   See [http-api.md](http-api.md#the-process-isolation-mode).
@@ -831,9 +891,8 @@ The exit status of `boxfork shell`:
 | The program ended with code 0 | 0 | none |
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
-| The daemon refused the request | 1 | `boxfork:` and the error |
-| The program is not in the sandbox | 127, as a shell and `docker exec` give | `boxfork: the program "make" is not in the sandbox` and the image. Nothing goes to the standard output. |
-| The program cannot be executed: no permission to execute, an interpreter that is not there, another CPU, or a directory to start in that is not there or is a file. Also: the sandbox could not start a process | 126, as a shell and `docker exec` give | `boxfork:` and the cause, for example `boxfork: the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. Nothing goes to the standard output. |
+| The daemon refused the request, for example with `not_started` because the sandbox did not start the helper of boxfork | 1 | `boxfork:` and the error |
+| The program did not start | 127 or 126, as a shell gives. See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). | The program writes `boxfork:` and the sentence of the helper, for example `boxfork: the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. Without a terminal in the sandbox, nothing goes to the standard output. |
 | A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
 | A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
 | The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |

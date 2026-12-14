@@ -32,7 +32,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. Each release from 0.1.0 of 6 December 2026 uses it. |
-| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. On Docker, decision 49 starts the program through the helper, which then replaces itself with the program. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 40 adds `boxfork run`. |
@@ -55,6 +55,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 46 | A daemon does not delete a volume that another daemon made, and the ownership of volumes waits | Accepted on 14 December 2026 |
 | 47 | A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails | Accepted on 14 December 2026 |
 | 48 | `run --no-network`: the setup has a network, and the program has none | Accepted on 14 December 2026 |
+| 49 | The helper says why a program did not start, and the daemon says only that the helper did not start | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2039,7 +2040,8 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
   The first is a path with a `/` that does not start at `/`, which is a program of the project.
   The second is each program of a run whose `--env` gives `PATH`.
   A value of `--env` goes into no other request.
-  A program that the session does not find ends the session with the status 1 of the launcher, and not with 127.
+  A program that the session does not find ends the session with 127 and the sentence of the launcher ([decision 49](#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start)).
+  Before that decision, the session ended with the status 1 of the launcher.
 - Each sandbox has a folder of its own. A path of the folder that a setup line wrote into a file is thus wrong in the next run.
   A program that the setup line installs in the folder is not on the `PATH` of the sandbox.
   The person names such a program by a path or through a shell.
@@ -2469,3 +2471,89 @@ The cache was always a snapshot of the setup, so the run with a network and the 
   There, a chain of the setup holds an abstract Unix socket. The program finds no process of the chain, and it cannot connect to the socket.
 - The setup has the network. A setup line that you do not trust gets the network for the time of the setup.
 
+## 49. The helper says why a program did not start, and the daemon says only that the helper did not start
+
+**Context.** The first run of a new user often fails at the start of a program.
+The image does not have the program, the working directory is not there, or the sandbox is at its limit of processes.
+
+Release 0.4.1 gave a terminal session on Docker the words of the container runtime, most on the standard output, for example `OCI runtime exec failed: ...`.
+The status was the status of the runtime. A command gave 127 for each cause, and `boxfork exec` ended with 1.
+At the limit of processes, the daemon read the words of the engine as a frame and said `frame too large: 1128865906 bytes`.
+
+A first design of this release let the daemon decide from outside that a program did not start.
+Two reviews ran it on gVisor, runc, Podman and the process isolation mode. "Other choices" below gives what they found.
+
+**Decision.**
+
+- The helper of the sandbox starts each program, so it says why a program did not start.
+  It gives one sentence and the status of a shell: 127 for a program that is not there, and 126 for a program that cannot be executed or a working directory that cannot be used.
+  [The status of a program that did not start](reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause and each sentence.
+- Where the helper started the program already, it looks after the failure (`Look` in [internal/guest/look.go](../internal/guest/look.go)).
+  These places are a command (`run` and `serve`), a session on Kubernetes (`session`) and the launcher of the process isolation mode (`confine`).
+- For a terminal session on Docker and on Podman, the engine runs a new command of the helper in the place of the program: `/.boxfork/guest start [--cwd <dir>] -- <program> [args]`.
+  The command enters the directory, finds the program as `execvp` does, and replaces itself with the program (`execve`).
+  The program thus has the process, its ID, its terminal and its signals. The source is [internal/guest/start.go](../internal/guest/start.go).
+- Where the program cannot start, the command `start` writes `boxfork: <sentence>` on its error output and ends with 127 or 126.
+  The daemon passes the output and the status on as those of the program.
+- Helper version 10 has the command `start`. The daemon records the version of the helper that it puts in each container: `record.Helper`, the key `helper` of the state file.
+  A sandbox that an earlier build started has no such version. Its session starts as before, without the helper, so the words of the engine say why a program did not start.
+- A session is not refused for a fault of its program, on each engine. It opens, carries the sentence, and ends with 127 or 126.
+  `boxfork run` takes 127 and 126 as each other status of a program that fails. It keeps the sandbox, and `--rm` removes it.
+- The code `not_started` (HTTP 409) means one thing only: the sandbox did not start the helper of boxfork. The daemon knows it from one of two facts that no program can make:
+  - The engine answered the start of the helper with an error.
+  - The stream of the helper ended, or went wrong, before its first whole frame, or before the first answer line of a file operation. The error of that read goes into the message.
+- Words about processes or memory give this message: `the sandbox could not start a process: it is at its limit of processes (<n>). End some of its processes, or start the daemon with a higher --pids-limit.`
+  Other words give `the sandbox could not start the helper of boxfork, so nothing ran.` Both messages then give `The engine or the sandbox said:` and the words in quotation marks.
+- The stream of a command gives an `error` event with the code `not_started`. The error body has no `exit_code`.
+  `boxfork shell`, `boxfork exec` and `boxfork run` end with status 1 for this refusal, as for each other refusal.
+- On Docker, a session whose command `start` itself cannot start gets the words and the status of the engine as they are. The daemon does not guess a cause.
+- Words from the side of the sandbox, which are words of the helper or of the engine, go through one function, `fromSandbox` in [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go).
+  It keeps a maximum of 200 characters, with `...` at the cut. It takes out each control character and each format character, and makes each run of space one space.
+- Each path that puts such words in a message uses `fromSandbox`. Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
+  `TestWordsOfTheSandboxAreClean` holds each path.
+- An end of a command with an error never has the `exit_code` 0. The daemon makes it 126.
+
+**Reason.**
+
+- **The helper, and not the daemon.** The helper starts the program, so it knows that the start failed and what the kernel said.
+  The daemon sees only bytes and a status, and a program can write each byte and end with each status.
+- **A look after the failure.** The words of the kernel name the wrong thing.
+  A script whose interpreter is not there gives "no such file or directory" for the script, which is there.
+  A working directory that is a file gives the same words as a directory that is not there.
+  The look starts nothing. Where it finds no fault, the words of the kernel say the cause.
+- **`execve` for a session on Docker.** The engine gives a terminal, a process ID and the signals to the process that it starts.
+  A helper that replaces itself leaves all three to the program, and it adds no process.
+  A helper that stays as the parent carries each byte and each signal, which decision 24 does not want.
+- **The status of a shell.** Scripts, `docker exec` and agents know 127 and 126.
+  A program that ran can also end with them. So the sentence after `boxfork:` says that a program did not start, and the number alone does not.
+- **Two facts for `not_started`.** An error answer of the engine, and a stream with no first frame, come before the helper wrote anything.
+  The helper writes its first frame before it starts a program, so no program can make either fact.
+- **The words cleaned at one place.** A program in the sandbox can replace the helper and write each byte.
+  A terminal acts on a control character, and a mark of direction changes the order of the letters that a person reads.
+  One function, and one test that holds each path, keep a new path from a way around it.
+
+**Cost.**
+
+- A sandbox that an earlier build started keeps the words of the engine for a session on Docker. A reset, a wake, a fork or a new sandbox gives it the helper of this build.
+- On Docker, the helper runs first in each session of a new sandbox. That is one `execve`, and no process more.
+- A program that something in the sandbox put in the place of the helper runs in the place of the program of each new session.
+  That program is code of the sandbox in the sandbox, as it was before.
+- Such a program can give a wrong sentence and a wrong status.
+  It can also end before its first frame, so that each call gets `not_started`, with words that advise a higher `--pids-limit`.
+- On Docker, a session whose command `start` cannot start gets the words and the status of the engine, and no sentence of boxfork. The limit of processes is an example.
+- The `exit_code` of a command changes from 127 to 126 for a program that is there and cannot be executed.
+  It changes the same way for a working directory that cannot be used.
+  A script that reads 127 for each failure of a start must also read 126.
+
+**Other choices.**
+
+- **The daemon decides from outside.** The daemon read the process ID of the exec, its status and the first bytes of its output: `execStarted`, `peekStartError` and `startError` in the Docker engine.
+  Not selected: Podman gives no process ID after an exec ended, and a program can write each byte and end with each status.
+
+  A program that printed `Error: crun: x` and exited with 1 was "not started". The daemon dropped its output, and `boxfork run` removed its sandbox.
+  This occurred in 20 of 20 runs in the second review.
+- **A check of the first byte of each stream of the helper.** `NotFrames` and `NotAnAnswer` read one byte with `Peek` of `bufio.Reader`, and took words of the engine for "not a frame".
+  Not selected: `Peek` dropped the error of the reader of the engine.
+  At the limit of processes, a person got "connection lost", and the file operations got 500.
+- **A look after a refusal.** After the engine refused a session, the daemon asked the helper to look, with the operation `look` of `fs`. It guessed the cause from what the helper found.
+  Not selected: it was a guess after the fact, and it refused a session with 409 for a fault of its program.

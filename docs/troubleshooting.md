@@ -22,6 +22,8 @@ Each error text on this page is a copy of the text in the code, so a search find
 | `boxfork gpus` prints `This host has no GPUs.`, or the daemon removes a GPU sandbox at its create | The daemon did not find the GPU, or the engine did not give it to the container. | [A GPU is not seen](#a-gpu-is-not-seen) |
 | The column `READY` of `boxfork pools` stays below the size | The daemon cannot start sandboxes for the pool. The column `PROBLEM` gives the reason. | [The pool does not fill](#the-pool-does-not-fill) |
 | **A command fails** | | |
+| A line that starts with `boxfork:` names a program or a directory, and the status is 127 or 126. An example is `boxfork: the program "make" is not in the sandbox`. | The program or its working directory is not there, or it cannot be used. | [A program does not start](#a-program-does-not-start) |
+| A call fails with `the sandbox could not start a process: it is at its limit of processes` or `the sandbox could not start the helper of boxfork` (HTTP 409 `not_started`) | The sandbox did not start the helper of boxfork. The most usual cause is the limit of processes of the sandbox. | [The helper of boxfork does not start](#the-helper-of-boxfork-does-not-start) |
 | A command fails with `the command's connection to the sandbox was lost` | The container stopped, or a process in the sandbox killed the helper. | [A command fails: the connection was lost](#a-command-fails-the-connection-was-lost) |
 | A command fails with `the sandbox's helper did not answer for the command` | A process in the sandbox stopped or replaced the helper. | [A command fails: the helper did not answer](#a-command-fails-the-helper-did-not-answer) |
 | A long command that prints nothing fails with `was lost before the answer came`, `the connection ended before the command did` or `did not come from the boxfork daemon` | A proxy between the client and the daemon ended the connection, or a TypeScript SDK of 0.4.1 or earlier stopped the wait after 300 seconds. | [A long command was cut](#a-long-command-was-cut) |
@@ -437,9 +439,88 @@ Thus a pool can have fewer waiting sandboxes for a short time after a restart.
 ## A command fails
 
 The sandbox exists, but a command in it fails.
-In the first two cases the daemon gives the error, and the command possibly ran: the daemon does not run it again.
-In the third case, the connection between the client and the daemon ended before the command did.
+In the first two cases the program did not start, so it did no work.
+In the next two cases the daemon gives the error, and the command possibly ran: the daemon does not run it again.
+In the fifth case, the connection between the client and the daemon ended before the command did.
 In the last case the command gives the error itself, because a name does not resolve in the sandbox.
+
+### A program does not start
+
+A program in a sandbox does not start, and a line such as this one tells you why:
+
+```
+boxfork: the program "make" is not in the sandbox: the image ubuntu:24.04 does not have it on the PATH; install it in the sandbox, use an image that has it, or give its full path
+```
+
+The helper of the sandbox starts each program. When a program cannot start, the helper gives one sentence about the cause.
+It also gives the status that a shell gives: 127 for a program that is not there, and 126 for a program that cannot be executed or a working directory that cannot be used.
+[The status of a program that did not start](reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause, each sentence, and where each client shows them.
+
+- `boxfork exec` writes `boxfork: the command could not be started:` and the sentence. It ends with 127 or 126.
+- `boxfork shell` and `boxfork run` write `boxfork:` and the sentence, and end with 127 or 126. `boxfork run` keeps the sandbox, as for each program that fails.
+- The HTTP API gives the number in `exit_code` and the sentence in `error`. The HTTP status is 200.
+- The SDKs raise `BoxforkError` with `the command could not be started:` and the sentence.
+
+To correct the problem:
+
+1. Read the sentence. It names the program or the directory, and the cause.
+2. For a program that is not there, install it in the sandbox, or use an image that has it.
+   You can also give the full path of the program.
+   In the process isolation mode, install it in the container that the daemon runs in.
+3. For a working directory that is not there, make it first, for example with `boxfork exec <sandbox> mkdir -p /src`. Or start in a directory that the sandbox has.
+4. For a file without the permission to execute, give it that permission in the sandbox with `chmod +x`. Or start it through its interpreter, for example `sh ./build.sh`.
+5. For a script whose interpreter is not there, install the interpreter, or change the first line of the script.
+6. For a program for another CPU, use a program for the CPU that the sentence names.
+7. Run the program again.
+
+A status of 127 or 126 without such a line comes from the program itself.
+It can also come from a shell in the sandbox that did not find the program. A shell writes its own words. `sandbox_exec` and a command of one argument, such as `boxfork exec <sandbox> 'make all'`, run a shell.
+
+A sandbox that an earlier build started keeps the helper of that build.
+Its terminal session on Docker gives the words of the engine and the status of the engine, for example `OCI runtime exec failed: ...`.
+Its command gives 127 for each cause, with the words of its helper.
+To get the sentences of this page, reset the sandbox or make it again.
+
+The sentences come from [internal/guest/look.go](../internal/guest/look.go) and [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go).
+
+### The helper of boxfork does not start
+
+A command, a file operation, a terminal session or a port bridge fails with the code `not_started` (HTTP 409), and one of these messages:
+
+```
+the sandbox could not start a process: it is at its limit of processes (4096). End some of its processes, or start the daemon with a higher --pids-limit. The engine or the sandbox said: "..."
+the sandbox could not start the helper of boxfork, so nothing ran. The engine or the sandbox said: "..."
+```
+
+The daemon gives this code only when the sandbox did not start the helper of boxfork, so nothing of the request ran.
+The daemon knows it from one of two facts. The engine answered the start of the helper with an error, or the stream of the helper ended before its first frame.
+The words after `The engine or the sandbox said:` are what the engine or the helper said, a maximum of 200 characters.
+The first message comes when those words are about processes or memory. The number is `--pids-limit` of the daemon.
+
+- The CLI writes the message after `boxfork:`, and ends with status 1. `boxfork run` then removes the sandbox, because no program started.
+- A command with a stream gets an `error` event with the code `not_started`.
+- The SDKs raise `APIError` with the code `not_started`. The status is 409, or 200 for a command with a stream.
+- A tool call gives the code `failed`, with `The call failed:` and the message.
+- On Docker, a terminal session opens and gives the words and the status of the engine, for example `OCI runtime exec failed: ...`.
+  The engine did not start the command `start` of the helper, so no sentence of boxfork comes.
+
+These are the causes:
+
+- The sandbox is at its limit of processes. Each process and each thread of the sandbox counts, and each terminal session and port bridge is a process of the helper.
+- The sandbox has no free memory.
+- A program in the sandbox stopped, removed or replaced the helper `/.boxfork/guest`. The words are then what that program wrote.
+
+To correct the problem:
+
+1. Read the words after `The engine or the sandbox said:`.
+2. If the message names the limit of processes, close the sessions and the port bridges that you do not need.
+3. Wait for the processes of the sandbox to end, or kill the sandbox and create a new one.
+4. If the sandbox needs more processes, start the daemon with a higher `--pids-limit`. The value applies to each container that the daemon makes after the restart.
+5. If the message is the second one, find the program in the sandbox that changes `/.boxfork/guest`.
+   [A command fails: the helper did not answer](#a-command-fails-the-helper-did-not-answer) gives the steps.
+
+The messages come from `helperNotStarted` in [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go).
+[Decision 49](decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives the design.
 
 ### A command fails: the connection was lost
 
@@ -756,4 +837,6 @@ The message of the API service is `wrongKey` in [operator/cmd/boxfork-operator/m
 - The installer ran on Ubuntu 24.04 on arm64 and on x86_64. On a system without `apt`, its steps ran only against stand-ins.
 - The message of the API service to a wrong key comes from a test of the chart and a test of the API service. Nobody read it on a real cluster.
 - The tests move a clock of their own for the line about wrong keys at the end of a minute. With the real clock, it ran one time only, on a control service on macOS.
+- The sections about a program and a helper that do not start come from the code and its unit tests.
+  The proof scripts `journey.sh` 6a and `process.sh` 12a hold a part of them, on Docker with gVisor and in the process isolation mode. Nobody read them on Podman or on Kubernetes.
 - A change to the code can change an error text. Change this page in the same pull request as the text.
