@@ -633,6 +633,10 @@ Version 7 also reads the mark of `hangup` from its input.
 Version 8 added the mode `signal` of the process isolation mode.
 Version 9 added the mode `term`, and sends the hangup of a session on a terminal to the leader of the terminal alone.
 
+Version 8 added the command `signal`, with which the process isolation mode stops and continues all processes of a sandbox in one step.
+Version 8 also changed the launcher of that mode. It starts its program in the directory of its spec.
+It finds a program name without a slash on the `PATH` of the spec.
+
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon compares the value in one place: `Manager.leadsTerminal` asks the `version` mode at the first session on a terminal of each container.
 A helper of 9 or later gets the program of that session under `term`, and an earlier helper gets the program itself.
