@@ -135,3 +135,31 @@ func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *tes
 		t.Fatalf("%v (%T)", err, err)
 	}
 }
+
+// A helper that the engine started and that ended before its first frame,
+// saying why on its error output, is a process that the sandbox could not
+// start: in the process isolation mode a sandbox at its limit of processes
+// gives the helper no thread, and its runtime ends with a trace.
+func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
+	const crash = "runtime: failed to create new OS thread (have 2 already; errno=11)\nruntime: may need to increase max user processes (ulimit -u)\nfatal error: newosproc\n\nruntime stack:\nruntime.throw(...)"
+	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		s := fakeHelper(strings.NewReader(""))
+		s.Stderr = func() string { return crash }
+		return s
+	}
+	for what, call := range map[string]func() error{
+		"a command": func() error {
+			_, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "true"}, nil, 1<<20)
+			return err
+		},
+		"a file call": func() error { _, err := e.m.Stat(context.Background(), sb.ID, "/etc/hostname"); return err },
+	} {
+		err := call()
+		var ns *NotStartedError
+		if !errors.As(err, &ns) || !strings.Contains(ns.Msg, "could not start a process: runtime: failed to create new OS thread (have 2 already; errno=11).") || strings.Contains(ns.Msg, "runtime stack") {
+			t.Errorf("%s: %v (%T)", what, err, err)
+		}
+	}
+}

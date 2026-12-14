@@ -34,8 +34,8 @@ type Process struct {
 	out    *bufio.Reader
 	exited bool
 	// checked is set once the start of the stream was found to be the
-	// helper's: see guest.NotFrames.
-	checked bool
+	// helper's: see guest.NotFrames. heard is set once a frame came.
+	checked, heard bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -98,8 +98,17 @@ func (p *Process) Next() (Event, error) {
 		}
 		typ, payload, err := guest.ReadFrame(p.out)
 		if err != nil {
+			if !p.heard && !errors.Is(err, ErrReset) {
+				if said := firstLine(p.stream.Stderr()); said != "" {
+					// The helper ended before its first frame and said why
+					// on its error output: a sandbox at its limit of
+					// processes gives the helper no thread.
+					return Event{}, p.m.helperNotStarted(p.id, said)
+				}
+			}
 			return Event{}, p.lost(err)
 		}
+		p.heard = true
 		switch typ {
 		case guest.FrameStarted:
 			var s guest.Started

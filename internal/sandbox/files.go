@@ -91,6 +91,11 @@ func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) 
 		return guest.FSHeader{}, ErrReset
 	}
 	if err != nil {
+		if said := firstLine(stream.Stderr()); said != "" && len(line) == 0 {
+			// The helper ended before its answer and said why: see
+			// Process.Next.
+			return guest.FSHeader{}, &engine.NotStarted{Text: said}
+		}
 		msg := "the file operation's connection to the sandbox was lost"
 		if detail := stream.Stderr(); detail != "" {
 			msg += ": " + detail

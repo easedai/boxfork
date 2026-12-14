@@ -41,11 +41,11 @@ func (m *Manager) notStartedMsg(id, missing, program, dir, reason string) string
 	case guest.MissingProgram:
 		return fmt.Sprintf("the program %s is not in the sandbox: %s", strconv.Quote(program), m.programsOf(id))
 	}
-	reason = runtimeWords(reason)
-	if program == "" {
-		return fmt.Sprintf("the sandbox could not start a process: %s. One cause is a sandbox at its limit of processes (%d)", reason, m.cfg.PidsLimit)
+	what := "a process"
+	if program != "" {
+		what = "the program " + strconv.Quote(program)
 	}
-	return fmt.Sprintf("the sandbox could not start the program %s: %s", strconv.Quote(program), reason)
+	return fmt.Sprintf("the sandbox could not start %s: %s. One cause is a sandbox at its limit of processes (%d)", what, runtimeWords(reason), m.cfg.PidsLimit)
 }
 
 // programsOf says where the programs of a sandbox come from, for a program
@@ -136,4 +136,12 @@ func (m *Manager) helperErr(id string, err error) error {
 		return m.helperNotStarted(id, ns.Text)
 	}
 	return err
+}
+
+// firstLine is the first line of what a helper wrote on its error output
+// before it ended: the reason, where a crash of its runtime follows it with
+// a trace that no person needs.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(line)
 }

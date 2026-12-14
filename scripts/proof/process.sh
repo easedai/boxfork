@@ -1042,6 +1042,34 @@ has "and the secret was on none of them, nor in any environment the other sandbo
 lacks "and on no command line of any other process" "$watched" "where "
 bx kill "$sec" >/dev/null 2>&1
 
+echo "== 12a. a program, a directory or a process that the sandbox cannot start"
+# The launcher says why on its status, not as what a program wrote, and the
+# client gets one message of boxfork for each.
+c="$(bx create --timeout 10m)"
+bx shell --no-tty "$c" -- no-such-program-of-boxfork >"$T/out" 2>"$T/err"
+same "a session whose program is not there ends with 1" "$?" 1
+has "and says so on the error output" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
+same "and writes nothing on the output" "$(cat "$T/out")" ""
+lacks "with no words of the launcher" "$(cat "$T/err")" "guest confine"
+bx shell --no-tty --cwd /no/such/dir "$c" -- ls >/dev/null 2>"$T/err"
+has "a session in a directory that is not there names the directory" "$(cat "$T/err")" 'the directory "/no/such/dir" is not in the sandbox'
+bx exec --cwd /no/such/dir "$c" ls 2>"$T/err"
+has "a command in a directory that is not there names the directory, not the shell" "$(cat "$T/err")" 'the directory "/no/such/dir" is not in the sandbox'
+# The sandbox takes every process of its limit (--pids-limit $PIDS); the
+# start of a process after that fails, and says so.
+# The command that takes them stays, as the end of a command ends what it
+# started.
+bx exec "$c" "for i in \$(seq $((PIDS + 8))); do sleep 120 & done; sleep 100" >/dev/null 2>&1 &
+fill=$!
+sleep 5
+bx exec "$c" echo hi >"$T/out" 2>"$T/err"
+same "a command in a sandbox at its limit of processes ends with 1" "$?" 1
+has "and says that the sandbox could not start a process" "$(cat "$T/err")" "the sandbox could not start a process"
+lacks "and gives no size of a frame" "$(cat "$T/err")" "frame"
+lacks "nor the trace of a program that had no thread" "$(cat "$T/err")" "runtime stack"
+bx kill "$c" >/dev/null 2>&1
+wait "$fill" 2>/dev/null
+
 echo "== 13. a sandbox uses the GPU it was given, and only that one"
 # A program uses an NVIDIA GPU through device files, which every user may
 # open in a container that a cloud rents. Landlock lets a sandbox open the
