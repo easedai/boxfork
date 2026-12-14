@@ -55,12 +55,12 @@ func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 	c := newCLI(t)
 	sb := c.ok("create", "--image", "ubuntu:24.04")
 	const sentence = "boxfork: the program \"not-installed-make\" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path\n"
-	c.d.Engine.TTYHook = func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
+	c.d.Engine.SetTTYHook(func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
 		if len(spec.Argv) == 0 || !strings.HasPrefix(spec.Argv[0], "not-installed") {
 			return nil
 		}
 		return helperSays(sentence, 127, cols != 0)
-	}
+	})
 	for _, tc := range []struct {
 		args   []string
 		status int
@@ -88,12 +88,12 @@ func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 func TestARunWhoseProgramIsNotInTheSandboxEndsAsAnyFailingProgram(t *testing.T) {
 	c := newCLI(t)
 	const sentence = "boxfork: the program \"not-installed-prog\" is not in the sandbox: the image python:3.12 does not have it on the PATH\n"
-	c.d.Engine.TTYHook = func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
+	c.d.Engine.SetTTYHook(func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
 		if len(spec.Argv) == 0 || !strings.HasPrefix(spec.Argv[0], "not-installed") {
 			return nil
 		}
 		return helperSays(sentence, 127, cols != 0)
-	}
+	})
 	o := c.run("run", "--no-copy", "--no-tty", "--image", "python:3.12", "--", "not-installed-prog")
 	if o.status != 127 || !strings.Contains(o.stderr, sentence) || strings.Contains(o.stderr, "never started") || strings.Contains(o.stderr, "refused") {
 		t.Fatalf("status %d\nstderr: %s", o.status, o.stderr)

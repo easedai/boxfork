@@ -203,6 +203,15 @@ func (f *Fake) SetFail(op string, err error) {
 	}
 }
 
+// SetTTYHook sets TTYHook under the lock of the engine, for a test that
+// sets it while the daemon can read it: a request over the network gives
+// the race detector no order between the two.
+func (f *Fake) SetTTYHook(hook func(id string, spec engine.ExecSpec, cols, rows uint16) *engine.ExecStream) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.TTYHook = hook
+}
+
 // Containers returns a snapshot of every container, by creation order.
 func (f *Fake) Containers() []Container {
 	f.mu.Lock()
