@@ -250,7 +250,7 @@ func TestAShellSessionCarriesTheSizeOfTheTerminal(t *testing.T) {
 // already: cmd is a line for a shell there, and argv is the program with its
 // arguments, which is what this route takes. The test engine does not keep
 // the rules of a terminal, as Docker does not, so the program runs under the
-// leader of its terminal, the helper's term command (decision 44).
+// leader of its terminal, the helper's term command (decision 45).
 func TestAShellSessionTakesItsProgramFromArgv(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)

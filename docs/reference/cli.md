@@ -700,6 +700,16 @@ The exit status of `boxfork exec`:
 | The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
 
+A command runs until it ends, until `--timeout`, or until its sandbox ends. The output of the command has no effect on these limits, and the CLI sets no time limit of its own.
+A command of 20 minutes that printed nothing ran to its end through the CLI, directly and through a control service.
+
+Something between the CLI and the daemon can end the connection first, for example a proxy that ends a connection with no traffic. The daemon then stops the command.
+The CLI gives `boxfork: the connection ended before the command did; whether it finished is not known`, with the cause.
+
+The CLI asks the daemon for an empty line after each 15 seconds without output, with the header `X-Boxfork-Beat`. A proxy with an idle time of 30 seconds or more thus keeps the connection.
+A daemon of 0.4.1 or earlier does not send the empty line, and a CLI of 0.4.1 or earlier does not ask for it.
+The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon.
+
 ### `boxfork shell`
 
 ```
@@ -842,7 +852,7 @@ They are as trusted as the code in the sandbox: a program in the sandbox can giv
 
 A session on a terminal ends as a terminal of Linux ends, for example a login over `ssh`.
 This is the same on Docker with gVisor, at the trusted level, in the process isolation mode and on Kubernetes.
-[Decision 44](../decisions.md#44-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure and the reasons.
+[Decision 45](../decisions.md#45-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure and the reasons.
 
 | How the session ends | What gets `SIGHUP` | What stays |
 |---|---|---|

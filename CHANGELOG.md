@@ -34,7 +34,16 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
   On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
   A sandbox that an earlier release made keeps the end of before.
-  [What ends with a session on a terminal](docs/reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case, and [decision 44](docs/decisions.md#44-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure.
+  [What ends with a session on a terminal](docs/reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case, and [decision 45](docs/decisions.md#45-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure.
+
+- A client can ask for an empty line in the stream of a command after each 15 seconds without output, with the new header `X-Boxfork-Beat`.
+  A proxy or a load balancer that ends a connection with no traffic then keeps the stream, and the command continues. For example, nginx ends such a connection after 60 seconds.
+  The SDKs and the CLI of this release ask on each stream. A stream without the header is as before, so a client of 0.4.1 or earlier gets no empty line.
+  Behind a proxy with a limit of idle time, upgrade such a client.
+- The Python SDK, the Go client, the CLI and `boxfork mcp` give a new text when a connection ends after a request went out.
+  The text says that the connection was lost before the answer came. It also says that the client sets no time limit, and that the daemon or a proxy ended it.
+  Before, the text said that the daemon was not reachable.
+  A stream that ends early says the same in each client. An answer 502, 503 or 504 that is not an error of the daemon says that something on the way gave it.
 
 ### Added
 
@@ -227,6 +236,14 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).
+  The `fetch` of Node and of Bun stopped a request that got no byte for 300 seconds. So a command that printed nothing for 5 minutes failed, and the daemon stopped it.
+  This was so with a stream and without one, in the tool kit and in `runSteps`.
+
+  Under Node, the SDK now sends each request with the two timeouts of `fetch` off. Under Bun, it gives `timeout: false`.
+  If a later Node hides the dispatcher of its `fetch` from the SDK, `run` without a callback asks for a stream with the empty line. The result is the same.
+  The SDK of this release has no such limit also with a daemon of 0.4.1. [Decision 44](docs/decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
+- `boxfork mcp` gives the 502, 503 or 504 of a proxy without the words `The boxfork daemon refused the call`.
 - In the process isolation mode, a shell on a terminal that exits ends its session also while a job in the background holds the terminal. Before, the client waited until the job ended.
   A client that goes away no longer kills the shell before the shell can pass the hangup to its jobs.
 - `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.

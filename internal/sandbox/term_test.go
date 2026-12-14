@@ -46,7 +46,7 @@ func (s *started) last(t *testing.T) (argv []string, mark string) {
 // On an engine that does not keep the rules of a terminal, as Docker does
 // not, the program of a session on a terminal runs under the leader of its
 // terminal, the helper's term command, and its mark says that it is on a
-// terminal: the hangup then goes to that leader alone (decision 44).
+// terminal: the hangup then goes to that leader alone (decision 45).
 func TestATerminalSessionRunsUnderTheLeaderOfItsTerminal(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})

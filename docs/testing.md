@@ -431,6 +431,21 @@ Other scripts do checks only, through a client:
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
 
+The script [scripts/proof/long-command.sh](../scripts/proof/long-command.sh) needs no engine either.
+It runs one command that prints nothing for 330 seconds through each client and each mode at once.
+It does this against a test server, and through a control service.
+The clients are the TypeScript SDK under Node and under Bun, the two Python clients, `boxfork exec` and `boxfork mcp`.
+
+Each command must run one time to its end. `SECONDS_SILENT` gives a different time. CI does not run it, because it takes more than 5 minutes.
+It also runs the Python SDK and the CLI of 0.1.0 and 0.4.1, which it builds from their tags. So a change of the stream cannot break them unseen.
+
+CI runs the tests of the TypeScript SDK under Node 24 only. To run them under another Node on Linux, give its major version to `make test-typescript-linux`:
+
+```sh
+make test-typescript-linux NODE=20
+make test-typescript-linux NODE=26 DOCKER=podman
+```
+
 `ports.sh`, `shell.sh` and `control-cuts.sh` also run through a control service: give them its address as `URL` and its key as `KEY`.
 The script [scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) does this with `CONTROL=yes`.
 It starts a `boxfork-control` with HTTPS in the container of its client, and the API service joins it.
@@ -859,7 +874,7 @@ It also makes sure that five pages of the site answer with 200.
 | The terminal of the person | `shell.sh` 5, 5a and 5b: raw mode with a terminal in the sandbox, the line discipline that stays with `--no-tty`, and an output whose reader goes away while the program writes. |
 | The end of a session | `shell.sh` 10, 10a, 10b and 10c: a client that goes away, one that goes away while the program writes to its error output, an image without `tr` and `grep`, and a restart of the daemon. |
 | The limits of the hangup | `shell.sh` 10d: a job that a session left in the background carries the mark of that session, and a restart of the daemon keeps it. |
-| The rules of a terminal at the end of a session | `shell.sh` 10e (decision 44): a shell with a job in the background, one under `nohup`, one under `setsid` and one that it disowned. After `exit` each job runs. After a kill of the client the job in the background and the program in the foreground end, and the others run. After a kill of the shell the foreground and a stopped job end, and the others run. CI runs it on Docker with gVisor, on Kubernetes, and with `ONLY=terminal` in the process isolation mode. |
+| The rules of a terminal at the end of a session | `shell.sh` 10e (decision 45): a shell with a job in the background, one under `nohup`, one under `setsid` and one that it disowned. After `exit` each job runs. After a kill of the client the job in the background and the program in the foreground end, and the others run. After a kill of the shell the foreground and a stopped job end, and the others run. CI runs it on Docker with gVisor, on Kubernetes, and with `ONLY=terminal` in the process isolation mode. |
 | A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 5, 25, 40 and 55 seconds after the end of the program gets all the output and the exit status, or a cut that it is told of, and never an end with bytes missing. A pause under 45 seconds, and each pause on a daemon, gets the whole output. The sockets on the way can hold all of the output, so whether a pause of 55 seconds is cut on Kubernetes depends on the machine. On Kubernetes a program that writes without end, with a reader that takes nothing for 75 seconds, must get a cut that names its pause, and nothing of it is left in the API service or in the sandbox. The connection of a session has TCP keep-alive. |
 | Nothing left after each end | `shell.sh` 12b: five clients killed while output waits, and a kill of the daemon or the API service with `SIGKILL` under three sessions, one with output that nobody reads. After each, no helper of a session and no program of one is left in the sandbox, which still runs a command. The kill needs `KILL_API`: CI gives `systemctl kill -s KILL boxfork` and a restart, and `k8s-sessions.sh` kills the process of the API service, which the kubelet starts again. |
 | A port bridge | `ports.sh` 1 and 2: an HTTP server in a sandbox answers through `boxfork port-forward`, through `Sandbox.forward` and through `AsyncSandbox.forward`. The local address is one line of the output, and the end of a forward closes the local port. |

@@ -170,7 +170,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	}
 	// The name of this session, which HangUp looks for later. The name of
 	// a session on a terminal says so: its hangup goes to the leader of the
-	// terminal alone (decision 44).
+	// terminal alone (decision 45).
 	mark := randID("term_")
 	if req.Terminal {
 		mark = randID(guest.TermMark)
@@ -232,7 +232,7 @@ const termVersion = 9
 
 // leadsTerminal says whether the program of a terminal session in
 // containerID starts under the helper's term command, which keeps the rules
-// of a terminal for it (decision 44). It does on an engine that does not
+// of a terminal for it (decision 45). It does on an engine that does not
 // keep them itself, such as Docker, in a sandbox whose helper has the
 // command. A helper of an earlier build does not: there the program starts
 // as it did, and that helper sends the hangup of the daemon to each process

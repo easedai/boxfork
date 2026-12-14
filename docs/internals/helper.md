@@ -210,7 +210,7 @@ A program of the spec that is the helper itself, `/.boxfork/guest`, runs from th
 Decision 36 in [decisions.md](../decisions.md) gives the reasons.
 
 For a program with a terminal, the second image of the helper has the command line `/.boxfork/guest session term`.
-It keeps the rules of a terminal for its program, as `term` does (decision 44):
+It keeps the rules of a terminal for its program, as `term` does (decision 45):
 
 - When the program ends, the group in the foreground of its terminal gets `SIGHUP`.
   An orphaned group of its session with a stopped process gets `SIGHUP` and then `SIGCONT`.
@@ -222,7 +222,7 @@ A session without a terminal ends as before: each of its processes gets `SIGHUP`
 ### `term`
 
 `runTerm` in [term.go](../../internal/guest/term.go) runs a program on the terminal of an exec of Docker.
-It keeps the rules of a terminal of Linux for that program (decision 44).
+It keeps the rules of a terminal of Linux for that program (decision 45).
 Docker keeps the far end of the terminal open after the client goes away.
 The kernel of gVisor does not signal the foreground when the leader of a session ends.
 

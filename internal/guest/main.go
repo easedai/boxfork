@@ -53,7 +53,7 @@ import (
 // earlier launcher gets such a spec.
 //
 // 9 adds the term command, which leads the terminal of a session on Docker
-// and keeps the rules of a terminal for it (decision 44). A daemon on
+// and keeps the rules of a terminal for it (decision 45). A daemon on
 // Docker starts a session on a terminal through it where the helper of the
 // sandbox has it, and starts the program itself in a sandbox of an earlier
 // build. The hangup of a session goes to the leader of its terminal where

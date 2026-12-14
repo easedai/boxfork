@@ -11,7 +11,7 @@
 # without tr and without grep gets the hangup all the same; a restart of
 # the daemon leaves no program of a session, and keeps a job that a session
 # left in the background; the end of a session on a terminal follows the
-# rules of a terminal of Linux for the jobs of its shell (decision 44); a
+# rules of a terminal of Linux for the jobs of its shell (decision 45); a
 # paste of one mebibyte arrives whole; and a client that reads slowly keeps
 # its output and its exit status. Each check reads what a user sees. The
 # docker command then makes sure of the state from the outside.
@@ -166,7 +166,7 @@ pty() {
 ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
 
 # terminal_rules: the end of a session on a terminal follows the rules of a
-# terminal of Linux (decision 44), on each engine. The shell of the session
+# terminal of Linux (decision 45), on each engine. The shell of the session
 # has jobs: sleep 6101 in the background, 6102 under nohup, 6103 in a
 # session of its own, 6104 that it disowned, 6105 in the foreground, and
 # 6106 stopped. Each check reads through boxfork exec which of them run, so

@@ -615,7 +615,7 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 	}
 	r.closers = []io.Closer{master}
 	// The close of this end is the hangup of the terminal, and the kernel
-	// keeps the rules of a terminal from there (decision 44): the program
+	// keeps the rules of a terminal from there (decision 45): the program
 	// gets SIGHUP and SIGCONT, a shell passes SIGHUP to its jobs, and the
 	// foreground gets SIGHUP when the program ends. A kill of the program
 	// at the close took the shell before it could pass the signal on.

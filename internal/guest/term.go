@@ -16,7 +16,7 @@ import (
 )
 
 // The rules of a terminal, as Linux keeps them for a terminal whose far end
-// is a person (decision 44):
+// is a person (decision 45):
 //
 //   - The far end goes away: the window closes, the connection breaks. The
 //     leader of the session on the terminal gets SIGHUP and then SIGCONT.

@@ -1180,7 +1180,7 @@ What that means:
   Thus an API service that was killed, or a stream that was lost, leaves no process of a session in the pod.
   The API service keeps the marks of its open sessions in its state file, and after a restart it sends their hangups.
 
-  A program on a terminal gets the hangup of a terminal instead, and a job that a person kept on purpose stays (decision 44).
+  A program on a terminal gets the hangup of a terminal instead, and a job that a person kept on purpose stays (decision 45).
 - **What comes from the sandbox is as trusted as the code in it.** The output, the exit status and the end of each session and command come from the helper and the program in the sandbox.
   A program in the sandbox can write to the output of the helper, and so it can give any output and any exit status.
   The engine takes no frame of the helper larger than 32 KiB, the size in which a helper writes. A larger one is a cut at once, and so is a frame that stays unfinished for 45 seconds.
@@ -1478,7 +1478,7 @@ This list is as important as the lists above: each item is a gap that boxfork do
   It can change the title of the window, move the cursor, or draw a line that looks like a line of your own shell.
   A terminal that answers a sequence with text sends that text back into the sandbox.
   This is the same exposure as `ssh` to a machine that you do not trust; `boxfork exec` gives you the output as data instead.
-- **The end of a terminal session.** The end of a session on a terminal follows the rules of a terminal of Linux (decision 44).
+- **The end of a terminal session.** The end of a session on a terminal follows the rules of a terminal of Linux (decision 45).
   When its client goes away, its program gets `SIGHUP` and then `SIGCONT`, and a shell passes `SIGHUP` to its jobs.
   A job under `nohup`, `setsid` or `disown` stays, and so does a job in the background of a shell that exits.
   A program can also ignore `SIGHUP`.

@@ -297,7 +297,7 @@ type NoSessions interface {
 }
 
 // TerminalRules is an engine that keeps the rules of a terminal for the
-// program of ExecTTY itself (decision 44): the program gets SIGHUP and then
+// program of ExecTTY itself (decision 45): the program gets SIGHUP and then
 // SIGCONT when the stream closes, and the foreground of its terminal gets
 // SIGHUP when the program ends. A terminal of Linux whose far end the
 // daemon holds keeps them, as does the session command of the helper.
