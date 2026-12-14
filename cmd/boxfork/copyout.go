@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -449,6 +450,13 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 //   - A destination that is a link, dangling or not, is replaced by the file
 //     itself. The copy is written beside the destination and renamed over
 //     it, so nothing is written through the link.
+//   - A destination whose directory is not there is refused, and the message
+//     names that directory.
+//
+// And in one place it is not: a destination that ends with a separator is a
+// directory, and the copy makes it as mkdir -p does. cp and docker cp refuse
+// it. The person wrote that it is a directory, and the first copy out of a
+// sandbox goes into ./out/.
 func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) error {
 	one, p := pace(ctx, lim.stall)
 	defer p.done()
@@ -460,6 +468,13 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 		return fmt.Errorf("reading %s of the sandbox: %s", shown(from), fromSandbox(err))
 	}
 	defer body.Close()
+	// After the read is open, so that a path of the sandbox that is not there
+	// makes no directory.
+	if strings.HasSuffix(to, "/") || strings.HasSuffix(to, string(filepath.Separator)) {
+		if err := os.MkdirAll(to, dirMode); err != nil {
+			return err
+		}
+	}
 	// The last name of the path that the person typed, for a destination
 	// that is a directory. os.Stat and not os.Lstat: a link that the person
 	// made to a directory is that directory.
@@ -471,10 +486,20 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	// is replaced and not written through.
 	var name [8]byte
 	rand.Read(name[:])
-	tmpName := filepath.Join(filepath.Dir(to), ".boxfork-cp-"+hex.EncodeToString(name[:]))
+	dir := filepath.Dir(to)
+	tmpName := filepath.Join(dir, ".boxfork-cp-"+hex.EncodeToString(name[:]))
 	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, modeFor(body.Mode))
 	if err != nil {
-		return err
+		// The person named the destination and never the temporary file, so
+		// the message names the directory that did not take it.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the directory %s does not exist; make it first, or give %s as the destination and boxfork cp makes it", dir, dir+string(filepath.Separator))
+		}
+		return fmt.Errorf("writing in the directory %s: %v", dir, err)
 	}
 	defer os.Remove(tmpName)
 	n, cerr := io.Copy(tmp, io.LimitReader(ticking{body, p.beat}, lim.bytes+1))
@@ -491,7 +516,19 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	case body.Size >= 0 && n != body.Size:
 		return fmt.Errorf("the copy of %s was cut short: %d of %d bytes arrived", shown(from), n, body.Size)
 	}
-	return os.Rename(tmpName, to)
+	if err := os.Rename(tmpName, to); err != nil {
+		// os.Rename answers a directory in the way with this error, on each
+		// system, and a file that is there is replaced.
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s is a directory, and boxfork cp does not put a file in the place of a directory", to)
+		}
+		var le *os.LinkError
+		if errors.As(err, &le) {
+			err = le.Err
+		}
+		return fmt.Errorf("writing %s: %v", to, err)
+	}
+	return nil
 }
 
 // stop ends the copy. What was written stays where it is, and the message
