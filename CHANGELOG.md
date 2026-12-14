@@ -143,6 +143,8 @@ These changes of this release change what a script or a client gets. Each item g
 - A terminal session to a program or a directory that is not in the sandbox, or that the sandbox cannot start, is refused: 409 `not_started`, with `exit_code` 127 or 126 in the body. Before: 101, and the frames carried the words of the runtime and the status of Docker.
 - A file call, a command or a port bridge whose helper the engine cannot start, for example at the limit of processes, gives 409 `not_started`. Before: 500 `internal` with `frame too large`. The SDKs raise `APIError` with the status 409 and the code `not_started`.
 - `boxfork run` removes the sandbox of a program that never started. Before: the run kept the sandbox for 4 hours.
+- `boxfork run` in the process isolation mode, for a program that is not on the `PATH` of the sandbox, exits with 127. Before: 1.
+- A command in a sandbox at its limit of processes says that the sandbox is at that limit, and what to do. The words of the helper follow, cut and in quotation marks. Before: the lost connection and a trace of 30 lines of the Go runtime. The status of `boxfork exec` stays 1.
 - `boxfork mcp --gpu` above `--max-gpus` exits with 2. Before: 1.
 - A request that still runs 5 seconds after the start of the stop of the daemon gets 503 `daemon_stopping`. Before: the connection closed with no answer.
 - While the daemon restarts, `boxfork mcp` and the SDKs send a `GET` again for up to 10 seconds, if that daemon answered the client before. Before: no second try.
