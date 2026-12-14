@@ -2,6 +2,9 @@
 // and under Node: also when the daemon closes the connection after it took
 // the request, with no answer. The fetch of Bun sends a request again when a
 // connection that it kept closes so, and a command then runs two times.
+// Each call ends with an error that says that the connection was lost, also
+// when the connection ends in the middle of the answer. Under Bun 1.3.11,
+// json() of the answer to an upload never settles then.
 // The calls run in a program of their own (once.mjs), as the runtimes keep
 // their connections for a whole program.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -31,9 +34,11 @@ interface Heard {
 }
 
 /**
- * A stand-in daemon. It answers a GET and keeps the connection. It records
- * every other request and then closes the connection with no answer, as a
- * daemon that took a command and lost the connection before its answer.
+ * A stand-in daemon. It answers a GET of the sandbox or of the pools and
+ * keeps the connection. It records every request, and closes the connection
+ * of each other request with no answer, as a daemon that took a command and
+ * lost the connection before its answer. With `cut`, the connection closes in
+ * the middle of the answer: a 400 for a path with "refused" in it, else a 200.
  */
 class FakeDaemon {
   readonly heard: Heard[] = [];
@@ -41,7 +46,7 @@ class FakeDaemon {
   private server: Server;
   private connections = 0;
 
-  constructor() {
+  constructor(private readonly cut = false) {
     this.server = createServer((socket) => {
       const connection = ++this.connections;
       let buf = Buffer.alloc(0);
@@ -68,7 +73,16 @@ class FakeDaemon {
           this.heard.push({ method, path, connection });
           const answer = method === "GET" ? this.answer(path) : undefined;
           if (answer === undefined) {
-            socket.destroy();
+            if (!this.cut) {
+              socket.destroy();
+              return;
+            }
+            const refused = target.includes("refused");
+            const text = JSON.stringify(refused ? { error: { code: "invalid_request", message: "refused" } } : { size: 16 });
+            socket.write(`HTTP/1.1 ${refused ? "400 Bad Request" : "200 OK"}\r\nContent-Type: application/json\r\n` +
+              `Content-Length: ${text.length}\r\n\r\n${text.slice(0, text.length / 2)}`);
+            // The answer has begun before the line goes dead.
+            setTimeout(() => socket.end(), 150);
             return;
           }
           const text = JSON.stringify(answer);
@@ -121,32 +135,45 @@ async function inItsOwnProgram(runtime: "bun" | "node", url: string): Promise<Re
   }));
 }
 
-describe("a request that changes something is sent one time", () => {
-  for (const runtime of ["bun", "node"] as const) {
-    test(`under ${runtime}`, async () => {
-      const daemon = await new FakeDaemon().start();
-      daemons.push(daemon);
-      const seen = await inItsOwnProgram(runtime, daemon.url);
-      // Each call came to the daemon one time, on a connection that the daemon then closed.
-      const changes = daemon.heard.filter((h) => h.method !== "GET").map((h) => `${h.method} ${h.path}`);
-      expect(changes).toEqual([
-        "POST /v1/sandboxes/sbx_1/exec",
-        "POST /v1/sandboxes/sbx_1/pause",
-        "PUT /v1/sandboxes/sbx_1/files",
-        "PUT /v1/sandboxes/sbx_1/files",
-        "PATCH /v1/pools/pool_1",
-        "DELETE /v1/sandboxes/sbx_1",
-      ]);
-      // Its caller learns that the connection was lost, and that the daemon can have done it.
-      for (const name of ["run", "pause", "write", "upload", "resize", "kill"]) {
-        const got = seen[name];
-        expect([name, got?.kind, got?.message?.includes("was lost before the answer came"), got?.message?.includes("can have done")])
-          .toEqual([name, "DaemonUnreachable", true, true]);
-      }
-      // A request that changes nothing goes on the kept connection of the request before it.
-      const reads = daemon.heard.filter((h) => h.method === "GET" && h.path === "/v1/sandboxes/sbx_1");
-      expect(reads.length).toBe(8);
-      expect(reads[1]!.connection).toBe(reads[0]!.connection);
-    }, 60_000);
-  }
-});
+/** The kind of an error, and if its message says that the connection was lost and that the daemon can have done the request. */
+const lost = (got?: { kind?: string; message?: string }) =>
+  [got?.kind, got?.message?.includes("was lost before the answer came"), got?.message?.includes("can have done")];
+
+for (const cut of [false, true]) {
+  describe(`a request that changes something is sent one time, when the connection closes ${cut ? "in the middle of" : "before"} the answer`, () => {
+    for (const runtime of ["bun", "node"] as const) {
+      test(`under ${runtime}`, async () => {
+        const daemon = await new FakeDaemon(cut).start();
+        daemons.push(daemon);
+        const seen = await inItsOwnProgram(runtime, daemon.url);
+        // Each call came to the daemon one time, on a connection that the daemon then closed.
+        const changes = daemon.heard.filter((h) => h.method !== "GET").map((h) => `${h.method} ${h.path}`);
+        expect(changes).toEqual([
+          "POST /v1/sandboxes/sbx_1/exec",
+          "POST /v1/sandboxes/sbx_1/pause",
+          "PUT /v1/sandboxes/sbx_1/files",
+          "PUT /v1/sandboxes/sbx_1/files",
+          "PUT /v1/sandboxes/sbx_1/files",
+          "PATCH /v1/pools/pool_1",
+          "DELETE /v1/sandboxes/sbx_1",
+        ]);
+        // Its caller learns that the connection was lost, and that the daemon can have done it.
+        for (const name of ["run", "pause", "write", "upload", "resize", "kill"]) {
+          expect([name, ...lost(seen[name])]).toEqual([name, "DaemonUnreachable", true, true]);
+        }
+        if (cut) {
+          // A refusal whose answer was cut gives its status, and a request that changes nothing says that the connection was lost.
+          expect([seen.uploadRefused?.kind, seen.uploadRefused?.message]).toEqual(["APIError", "the daemon answered 400 Bad Request"]);
+          expect(lost(seen.list)).toEqual(["DaemonUnreachable", true, false]);
+        } else {
+          expect(lost(seen.uploadRefused)).toEqual(["DaemonUnreachable", true, true]);
+          expect(seen.list?.kind).toBe("DaemonUnreachable");
+        }
+        // A request that changes nothing goes on the kept connection of the request before it.
+        const reads = daemon.heard.filter((h) => h.method === "GET" && h.path === "/v1/sandboxes/sbx_1");
+        expect(reads.length).toBe(10);
+        expect(reads[1]!.connection).toBe(reads[0]!.connection);
+      }, 60_000);
+    }
+  });
+}

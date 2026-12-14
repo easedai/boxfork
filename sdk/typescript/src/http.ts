@@ -214,6 +214,38 @@ export function unreachableMessage(url: string, reason: string, code: string, tr
   return `the boxfork daemon at ${url} could not be reached (${reason}); is "boxfork serve" running?`;
 }
 
+/** The code of a failure of fetch or of the read of an answer, and the words to give for it. */
+function failure(e: unknown): { code: string; reason: string } {
+  const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+  const code = cause?.code || (e as { code?: string }).code || "";
+  return { code, reason: code || cause?.message || (e as Error).message };
+}
+
+/** A request with `method` went out, and its connection ended before the whole answer came. */
+function lostMessage(url: string, method: string, { code, reason }: { code: string; reason: string }): string {
+  let message = `the connection to the boxfork daemon at ${url} was lost before the answer came (${reason}). ${NODE_TIMEOUTS.includes(code) ? NODE_LIMIT : NO_LIMIT}`;
+  if (!SAFE.includes(method)) message += " The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.";
+  return message;
+}
+
+/**
+ * The body of an answer as text, read from `res.body` to its end. Under Bun
+ * 1.3.11, `json()`, `text()` and `arrayBuffer()` of the answer to a request
+ * with a stream body never settle when the connection ends before the answer
+ * does, and a read of `res.body` throws. Measured on macOS.
+ */
+async function textOf(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 export class Connection {
   readonly url: string;
   // Private, so that a connection, or a sandbox or toolkit that holds one,
@@ -307,21 +339,14 @@ export class Connection {
       try {
         res = await fetch(url, init);
       } catch (e) {
-        const cause = (e as { cause?: { code?: string; message?: string } }).cause;
-        const code = cause?.code || (e as { code?: string }).code || "";
-        const reason = code || cause?.message || (e as Error).message;
-        const wait = again && REFUSED.test(code) ? restartPause(start, pause) : undefined;
+        const failed = failure(e);
+        const wait = again && REFUSED.test(failed.code) ? restartPause(start, pause) : undefined;
         if (wait !== undefined) {
           await new Promise((done) => setTimeout(done, wait));
           continue;
         }
-        if (once && !NOT_SENT.test(code)) {
-          throw new DaemonUnreachable(
-            `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NODE_TIMEOUTS.includes(code) ? NODE_LIMIT : NO_LIMIT} ` +
-              "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
-          );
-        }
-        throw new DaemonUnreachable(unreachableMessage(this.url, reason, code, again ? Date.now() - start : 0));
+        if (once && !NOT_SENT.test(failed.code)) throw new DaemonUnreachable(lostMessage(this.url, method, failed));
+        throw new DaemonUnreachable(unreachableMessage(this.url, failed.reason, failed.code, again ? Date.now() - start : 0));
       }
       answered.add(this.url);
       if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
@@ -339,7 +364,7 @@ export class Connection {
             "and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took"
           : `the daemon answered ${status}`;
         try {
-          const err = ((await res.json()) as { error?: { code?: string; message?: string } }).error;
+          const err = (JSON.parse(await textOf(res)) as { error?: { code?: string; message?: string } }).error;
           if (err?.code && err.message) [code, message] = [err.code, err.message];
         } catch {
           // not JSON: the status line is all there is to say
@@ -367,10 +392,23 @@ export class Connection {
     return this.call("GET", "/v1/info").catch(() => undefined);
   }
 
-  /** Sends a request and returns its JSON answer, or undefined if it has none. */
+  /** Sends a request with a JSON body and returns its JSON answer, or undefined if it has none. */
   async call<T = unknown>(method: string, path: string, query?: Record<string, string>, json?: unknown): Promise<T> {
-    const res = await this.open(method, path, query, json === undefined ? undefined : { json });
-    const text = await res.text();
+    return this.send<T>(method, path, query, json === undefined ? undefined : { json });
+  }
+
+  /**
+   * Sends a request and returns its JSON answer, or undefined if it has none.
+   * A connection that ends in the middle of the answer throws DaemonUnreachable.
+   */
+  async send<T = unknown>(method: string, path: string, query?: Record<string, string>, body?: Body): Promise<T> {
+    const res = await this.open(method, path, query, body);
+    let text: string;
+    try {
+      text = await textOf(res);
+    } catch (e) {
+      throw new DaemonUnreachable(lostMessage(this.url, method, failure(e)));
+    }
     return (text.trim() ? JSON.parse(text) : undefined) as T;
   }
 }

@@ -354,8 +354,7 @@ export class Files {
     const query: Record<string, string> = { path };
     const mode = options.mode ?? (options.executable ? 0o755 : undefined);
     if (mode !== undefined) query.mode = mode.toString(8);
-    const res = await this.sandbox.connection.open("PUT", this.path(), query, { bytes, length: bytes.length });
-    return ((await res.json()) as { size: number }).size;
+    return (await this.sandbox.connection.send<{ size: number }>("PUT", this.path(), query, { bytes, length: bytes.length })).size;
   }
 
   /** Copies a file of this machine into the sandbox, keeping its permissions. */
@@ -363,8 +362,7 @@ export class Files {
     const st = await statLocal(localPath);
     const query = { path, mode: (st.mode & 0o777).toString(8) };
     const stream = Readable.toWeb(createReadStream(localPath)) as unknown as ReadableStream<Uint8Array>;
-    const res = await this.sandbox.connection.open("PUT", this.path(), query, { bytes: stream, length: st.size });
-    return ((await res.json()) as { size: number }).size;
+    return (await this.sandbox.connection.send<{ size: number }>("PUT", this.path(), query, { bytes: stream, length: st.size })).size;
   }
 
   /**
