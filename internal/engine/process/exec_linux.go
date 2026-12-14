@@ -5,6 +5,7 @@ package process
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,6 +99,9 @@ type run struct {
 	err  error
 	// closers are the ends of the pipes this daemon holds.
 	closers []io.Closer
+	// hangsUp is set for a program on a terminal: the close of its
+	// terminal ends it, and Close does not kill it.
+	hangsUp bool
 }
 
 // wait returns the process's exit status, waiting for it to end.
@@ -113,7 +117,8 @@ func (r *run) wait(ctx context.Context) (int, error) {
 }
 
 // close ends the process and lets go of the pipes. The sandbox carries on:
-// only this one process of it ends.
+// only this one process of it ends. A program on a terminal is not killed:
+// the close of its terminal is its hangup.
 func (r *run) Close() error {
 	r.once.Do(func() {
 		close(r.closed)
@@ -123,7 +128,7 @@ func (r *run) Close() error {
 		for _, c := range r.closers {
 			c.Close()
 		}
-		if r.cmd.Process != nil {
+		if r.cmd.Process != nil && !r.hangsUp {
 			r.cmd.Process.Kill()
 		}
 	})
@@ -595,7 +600,7 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 	if err != nil {
 		return nil, err
 	}
-	if err := setWinsize(master.Fd(), cols, rows); err != nil {
+	if err := setWinsize(master, cols, rows); err != nil {
 		master.Close()
 		slave.Close()
 		return nil, fmt.Errorf("setting the size of the sandbox's terminal: %w", err)
@@ -609,16 +614,66 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 		return nil, err
 	}
 	r.closers = []io.Closer{master}
+	// The close of this end is the hangup of the terminal, and the kernel
+	// keeps the rules of a terminal from there (decision 44): the program
+	// gets SIGHUP and SIGCONT, a shell passes SIGHUP to its jobs, and the
+	// foreground gets SIGHUP when the program ends. A kill of the program
+	// at the close took the shell before it could pass the signal on.
+	r.hangsUp = true
+	go func() {
+		// The end of the program ends the output once it is read: see
+		// ttyOut.
+		<-r.done
+		master.SetReadDeadline(time.Now().Add(ttyDrain))
+	}()
 	return &engine.ExecStream{
-		Stdin: master, Stdout: master,
+		Stdin: master, Stdout: &ttyOut{master: master, done: r.done},
 		// A terminal joins the two outputs, so there is no stderr to keep.
 		Stderr: func() string { return "" },
 		Resize: func(_ context.Context, cols, rows uint16) error {
-			return setWinsize(master.Fd(), cols, rows)
+			return setWinsize(master, cols, rows)
 		},
 		Wait:   r.wait,
 		Closer: r,
 	}, nil
+}
+
+// ttyDrain is how long the output of a program on a terminal that ended
+// stays open while nothing comes.
+const ttyDrain = 300 * time.Millisecond
+
+// ttyOut is what a program on a terminal writes. It ends once the program
+// ended and nothing came for ttyDrain, and not only when the last process
+// that holds the terminal lets go of it: a job that the program left in the
+// background holds the terminal, and a session ends with its program, as on
+// Docker and on Kubernetes. A shell that exited with a job in the
+// background left the client waiting for that job.
+type ttyOut struct {
+	master *os.File
+	done   <-chan struct{}
+}
+
+func (t *ttyOut) Read(p []byte) (int, error) {
+	for {
+		ended := false
+		select {
+		case <-t.done:
+			ended = true
+			// A fresh deadline for each read: a reader that came back late
+			// still gets what waited for it.
+			t.master.SetReadDeadline(time.Now().Add(ttyDrain))
+		default:
+		}
+		n, err := t.master.Read(p)
+		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		if ended {
+			return 0, io.EOF
+		}
+		// The program ended while this read waited: read again, with the
+		// deadline of an ended program.
+	}
 }
 
 // openPTY makes a terminal and returns the end the daemon holds and the
@@ -630,12 +685,12 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	// Unlock the other end, and ask which one it is.
 	var unlock int32
-	if err := ioctl(m.Fd(), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); err != nil {
+	if err := ioctlOn(m, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil {
 		m.Close()
 		return nil, nil, fmt.Errorf("unlocking the sandbox's terminal: %w", err)
 	}
 	var n uint32
-	if err := ioctl(m.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); err != nil {
+	if err := ioctlOn(m, syscall.TIOCGPTN, unsafe.Pointer(&n)); err != nil {
 		m.Close()
 		return nil, nil, fmt.Errorf("asking which terminal was made: %w", err)
 	}
@@ -648,9 +703,24 @@ func openPTY() (master, slave *os.File, err error) {
 }
 
 // setWinsize tells a terminal how many characters it shows.
-func setWinsize(fd uintptr, cols, rows uint16) error {
+func setWinsize(t *os.File, cols, rows uint16) error {
 	size := struct{ rows, cols, x, y uint16 }{rows, cols, 0, 0}
-	return ioctl(fd, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size)))
+	return ioctlOn(t, syscall.TIOCSWINSZ, unsafe.Pointer(&size))
+}
+
+// ioctlOn runs a request on the descriptor of f. It leaves the descriptor
+// in the poller, as Fd does not: a read of the terminal then has a deadline,
+// and a close ends a read that waits.
+func ioctlOn(f *os.File, request uintptr, arg unsafe.Pointer) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ierr error
+	if err := rc.Control(func(fd uintptr) { ierr = ioctl(fd, request, uintptr(arg)) }); err != nil {
+		return err
+	}
+	return ierr
 }
 
 func ioctl(fd, request, arg uintptr) error {
@@ -732,3 +802,8 @@ func (m *mixer) next(p []byte) (int, bool, error) {
 	m.held.data = m.held.data[n:]
 	return n, stderr, nil
 }
+
+// KeepsTerminalRules says that this engine keeps the rules of a terminal for
+// a session (engine.TerminalRules): the daemon holds the far end of the
+// terminal of the program, and the kernel keeps them.
+func (e *Engine) KeepsTerminalRules() {}
