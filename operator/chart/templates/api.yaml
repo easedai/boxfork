@@ -72,6 +72,10 @@ spec:
             - --namespace=$(POD_NAMESPACE)
             - --release={{ .Release.Name }}
             - --state-dir=/var/lib/boxfork
+            # The Secret of BOXFORK_API_KEY below: the answer to a wrong key
+            # says how to read the key there.
+            - --api-key-secret={{ include "boxfork.apiKeySecret" . }}
+            - --api-key-secret-key={{ .Values.api.apiKey.key }}
             - --isolation={{ .Values.api.isolation }}
             - --runtime-class={{ .Values.runtimeClass.name }}
             - --offline-runtime-class={{ .Values.runtimeClass.offlineName }}

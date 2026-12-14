@@ -48,6 +48,71 @@ func controlService(t *testing.T) (*join.Hub, *url.URL) {
 	return hub, u
 }
 
+// A wrong key is told where the API service has its key: in a key of the
+// Secret that the chart names, with the command that prints it. The API
+// service has no file in a data directory, as a daemon has, and the answer
+// does not send the client to look for one.
+func TestAWrongKeyIsToldTheSecretOfTheAPIService(t *testing.T) {
+	for _, c := range []struct {
+		name, secret, key string
+		want              []string
+	}{
+		{"the Secret of the chart", "bf-api-key", "api-key", []string{
+			"the API key is not the key of this API service.",
+			"from the key api-key of the Secret bf-api-key in the namespace boxfork.",
+			"Give that key to the client in BOXFORK_API_KEY.",
+			"kubectl -n boxfork get secret bf-api-key -o jsonpath='{.data.api-key}' | base64 -d",
+		}},
+		{"a Secret of your own, with a dot in its key", "my-keys", "boxfork.key", []string{
+			"from the key boxfork.key of the Secret my-keys in the namespace boxfork.",
+			`kubectl -n boxfork get secret my-keys -o jsonpath='{.data.boxfork\.key}' | base64 -d`,
+		}},
+		{"no Secret named", "", "api-key", []string{
+			"the API key is not the key of this API service.",
+			"from the variable BOXFORK_API_KEY of its pod.",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, err := apitest.New(t.TempDir(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(d.Close)
+			d.Server.WrongKey = wrongKey("boxfork", c.secret, c.key)
+			ts := httptest.NewServer(d.Server.Handler())
+			t.Cleanup(ts.Close)
+
+			req, _ := http.NewRequest("GET", ts.URL+"/v1/sandboxes", nil)
+			req.Header.Set("Authorization", "Bearer abx_wrong_wrong_wrong")
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var body struct {
+				Error struct{ Code, Message string }
+			}
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			msg := body.Error.Message
+			if res.StatusCode != http.StatusUnauthorized || body.Error.Code != "unauthorized" {
+				t.Fatalf("a wrong key got %d %s: %s", res.StatusCode, body.Error.Code, msg)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(msg, w) {
+					t.Errorf("the answer to a wrong key does not say %q: %q", w, msg)
+				}
+			}
+			for _, not := range []string{"data-dir", "data directory", "daemon", "abx_wrong"} {
+				if strings.Contains(msg, not) {
+					t.Errorf("the answer to a wrong key says %q: %q", not, msg)
+				}
+			}
+		})
+	}
+}
+
 // The API service joins a control service as a daemon does: the control
 // service reaches its API through the connections that it opens, with no
 // API key of its own, while a direct call still needs the key. It reports

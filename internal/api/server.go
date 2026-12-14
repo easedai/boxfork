@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -110,8 +111,12 @@ type Server struct {
 	// GPUs is nil on a host without any.
 	GPUs *gpu.Allocator
 	// Key is the API key every request except the health check must carry.
-	Key  string
-	Info Info
+	Key string
+	// WrongKey is the answer to a request with a key that is not Key: where
+	// this server keeps its key. Empty is the answer of a daemon, whose key
+	// is a file in its data directory.
+	WrongKey string
+	Info     Info
 	// MetadataBlocked, when set, answers Info's field of that name anew for
 	// each request: the rules behind it are checked as the daemon runs.
 	MetadataBlocked func() bool
@@ -148,7 +153,7 @@ const maxJSONBody = 8 << 20
 // Handler returns the API's routes. Every route but the health check needs
 // the API key.
 func (s *Server) Handler() http.Handler {
-	return s.routes(NewKeyCheck(s.Key, daemonWrongKey, s.Log).Require)
+	return s.routes(NewKeyCheck(s.Key, cmp.Or(s.WrongKey, daemonWrongKey), s.Log).Require)
 }
 
 // TrustedHandler returns the same routes for requests whose sender is known
