@@ -615,6 +615,25 @@ func (d *Docker) CreateVolume(ctx context.Context, name string, labels map[strin
 	return raw.volume(), nil
 }
 
+func (d *Docker) ImageTags(ctx context.Context, repo string) ([]string, error) {
+	filters, _ := json.Marshal(map[string][]string{"reference": {repo}})
+	var raw []struct{ RepoTags []string }
+	if err := d.call(ctx, "GET", "/images/json", url.Values{"filters": {string(filters)}}, nil, &raw); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, img := range raw {
+		for _, ref := range img.RepoTags {
+			// As in Volumes: the engine's filtering is not taken on trust.
+			if strings.HasPrefix(ref, repo+":") {
+				out = append(out, ref)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 func (d *Docker) Volume(ctx context.Context, name string) (Volume, error) {
 	var raw rawVolume
 	if err := d.call(ctx, "GET", "/volumes/"+url.PathEscape(name), nil, nil, &raw); err != nil {

@@ -337,6 +337,16 @@ type PrivateVolumes interface {
 	PrivateVolumes()
 }
 
+// ImageLister is an engine that lists the local images of one repository.
+// At the first start after an upgrade, a daemon reads the images of the
+// snapshots with it: one that its state file does not name shows a second
+// daemon on the engine, such as one whose only sandbox is suspended.
+type ImageLister interface {
+	// ImageTags returns the references, repository:tag, of the local
+	// images of the repository.
+	ImageTags(ctx context.Context, repo string) ([]string, error)
+}
+
 // ErrExists reports a volume or a container whose name is taken.
 var ErrExists = errors.New("already exists")
 

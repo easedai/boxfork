@@ -118,6 +118,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"DefaultRuntime":"runc","Runtimes":{"runc":{},"runsc":{"path":"/usr/bin/runsc"},"fast":{"path":"/opt/gvisor/runsc"},"gv":{"runtimeType":"io.containerd.runsc.v1"},"crun":{"path":"/usr/bin/crun"}},
 			"DiscoveredDevices":[{"Source":"cdi","ID":"nvidia.com/gpu=0"},{"Source":"other","ID":"x"}]}`)
 
+	case p == "/images/json" && r.Method == "GET":
+		// The list of the local images. It ignores the filter, so that the
+		// driver must keep only the repository it asked for.
+		io.WriteString(w, `[{"RepoTags":["boxfork-snapshot:bbb","boxfork-snapshot:aaa"]},{"RepoTags":["ubuntu:24.04"]},{"RepoTags":["boxfork-snapshot-other:x"]},{"RepoTags":null}]`)
 	case strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
 		// Like a real engine, a reference without a tag means :latest.
 		name, tag := splitRef(strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/json"))
@@ -927,6 +931,21 @@ func TestCreateSendsMountsAsVolumesNeverAsHostPaths(t *testing.T) {
 	}
 	if _, ok := f.created["HostConfig"].(map[string]any)["Mounts"]; ok {
 		t.Fatal("a container without mounts was sent some")
+	}
+}
+
+// The images of one repository, which a daemon reads at its first start
+// after an upgrade: the engine is asked for that repository only, and an
+// image of another one is not passed on even where the engine sends it.
+func TestImageTags(t *testing.T) {
+	f, d := startFakeAPI(t)
+	got, err := d.ImageTags(context.Background(), "boxfork-snapshot")
+	if err != nil || !slices.Equal(got, []string{"boxfork-snapshot:aaa", "boxfork-snapshot:bbb"}) {
+		t.Fatalf("the images: %v, %v", got, err)
+	}
+	asked := f.requests[len(f.requests)-1]
+	if q, _ := url.QueryUnescape(asked); !strings.HasPrefix(asked, "GET /images/json?filters=") || !strings.Contains(q, `{"reference":["boxfork-snapshot"]}`) {
+		t.Fatalf("the request: %s", asked)
 	}
 }
 

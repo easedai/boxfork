@@ -473,27 +473,60 @@ const (
 	VolumeOfOriginal     = "this daemon does not list, mount or delete a volume with the mark of the data folder that this one is a copy of: the daemon of that folder owns it. If that daemon is gone for good, start this daemon once with the flag that take_over gives"
 )
 
+// VolumesOfEarlierBuild is what a daemon says when it takes over each
+// volume of an earlier build at its first start.
+const VolumesOfEarlierBuild = "this daemon takes over each volume of an earlier build on the engine: nothing on the engine shows a second daemon, and every daemon of an earlier build could list and delete these volumes already"
+
 // adoptVolumes gives the daemon, at its start, the volumes without its mark
 // that it owns, and says which volumes that it can own it leaves alone.
-// earlier says that an earlier build wrote the state file, and saved are the
-// records of that file. The daemon then takes over each volume of an
-// earlier build that a record mounts or that --volume names: these show the
-// volume to be its own. It leaves each other volume of an earlier build:
-// another daemon of the engine can own it, and the state of an earlier
-// build does not say. A volume that nobody can delete through the API is a
-// smaller harm than a volume that the wrong daemon deletes. A person gives
-// the daemon such a volume, or one of the original of a copied data folder,
-// with --adopt-volume (Config.AdoptVolumes).
+// earlier says that an earlier build wrote state, the state file, and that
+// the file is no copy; the take-over of an earlier build happens then only,
+// at the first start of this build.
+//
+// On an engine where nothing shows a second daemon (secondDaemon), the
+// daemon takes over each volume of an earlier build: on such an engine
+// every daemon of an earlier build could list and delete each of them, so
+// the daemon of the engine loses nothing that it had. Where something does,
+// it takes over only each volume of an earlier build that a record mounts
+// or that --volume names: these show the volume to be its own. It leaves
+// each other one, because the state of an earlier build does not say whose
+// it is. A volume that nobody can delete through the API is a smaller harm
+// than a volume that the wrong daemon deletes. A person gives the daemon
+// such a volume, or one of the original of a copied data folder, with
+// --adopt-volume (Config.AdoptVolumes).
 //
 // Each take-over is in the state file from then on. The daemon of a copy of
 // the data folder has none of them (settleMark).
-func (m *Manager) adoptVolumes(ctx context.Context, earlier bool, saved []*record) error {
+func (m *Manager) adoptVolumes(ctx context.Context, earlier bool, state stateFile) error {
 	if m.privateVolumes() {
 		return nil
 	}
+	all, err := m.boxforkVolumes(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the volumes: %w", err)
+	}
 	if earlier {
+		second, err := m.secondDaemon(ctx, state, all)
+		if err != nil {
+			return err
+		}
+		if second == "" {
+			var took []string
+			for _, v := range all {
+				name := v.Labels[LabelVolume]
+				if v.Labels[LabelDaemon] == "" && v.Name == volumePrefix+name {
+					m.adopted[name] = v.Name
+					took = append(took, name)
+				}
+			}
+			if len(took) > 0 {
+				m.cfg.Log.Info(VolumesOfEarlierBuild, "count", len(took), "volumes", strings.Join(took, ","))
+			}
+		} else {
+			m.cfg.Log.Warn("the engine shows a second daemon, so this daemon takes over only the volumes of an earlier build that a record of its state file or its --volume names", "shown_by", second)
+		}
 		names := map[string]bool{}
-		for _, rec := range saved {
+		for _, rec := range state.Sandboxes {
 			if rec == nil {
 				continue
 			}
@@ -519,16 +552,14 @@ func (m *Manager) adoptVolumes(ctx context.Context, earlier bool, saved []*recor
 			if v.Labels[LabelManaged] != "true" || v.Labels[LabelVolume] != name || v.Labels[LabelDaemon] != "" {
 				continue
 			}
-			m.adopted[name] = en
-			m.cfg.Log.Info("this daemon takes over a volume of an earlier build that a record of its state file or its --volume names", "volume", en, "name", name)
+			if _, ok := m.adopted[name]; !ok {
+				m.adopted[name] = en
+				m.cfg.Log.Info("this daemon takes over a volume of an earlier build that a record of its state file or its --volume names", "volume", en, "name", name)
+			}
 		}
 	}
 	for _, en := range m.cfg.AdoptVolumes {
 		m.adoptOne(ctx, en)
-	}
-	all, err := m.boxforkVolumes(ctx)
-	if err != nil {
-		return fmt.Errorf("listing the volumes: %w", err)
 	}
 	for _, v := range all {
 		name := v.Labels[LabelVolume]
@@ -547,6 +578,62 @@ func (m *Manager) adoptVolumes(ctx context.Context, earlier bool, saved []*recor
 		}
 	}
 	return nil
+}
+
+// secondDaemon names what on the engine shows a daemon besides this one,
+// at the first start of this build on the state file of an earlier build,
+// or says "" where nothing does: a container of boxfork that no record of
+// state names, an image of a snapshot that state does not name, as that of
+// a suspended sandbox, or a container or a volume with the mark of another
+// daemon. A container with this daemon's mark is its own, such as one that
+// its check of gVisor left. An engine that cannot list the images of the
+// snapshots cannot show that nothing is there, and gets the answer that
+// keeps the volumes of a second daemon safe.
+func (m *Manager) secondDaemon(ctx context.Context, state stateFile, volumes []engine.Volume) (string, error) {
+	for _, v := range volumes {
+		if mark := v.Labels[LabelDaemon]; mark != "" && mark != m.daemon {
+			return "the volume " + v.Name + " with the mark " + mark, nil
+		}
+	}
+	containers, err := m.cfg.Engine.List(ctx, LabelManaged+"=true")
+	if err != nil {
+		return "", fmt.Errorf("listing the containers: %w", err)
+	}
+	named := map[string]bool{}
+	for _, rec := range state.Sandboxes {
+		if rec != nil && rec.ContainerID != "" {
+			named[rec.ContainerID] = true
+		}
+	}
+	for _, c := range containers {
+		if c.Labels[LabelManaged] != "true" || !strings.HasPrefix(c.Name, containerPrefix) || c.Labels[LabelDaemon] == m.daemon || named[c.ID] {
+			continue
+		}
+		return fmt.Sprintf("the container %s, which no record of this daemon names, with the mark %s", shortID(c.ID), readMark(c.Labels[LabelDaemon])), nil
+	}
+	lister, ok := m.cfg.Engine.(engine.ImageLister)
+	if !ok {
+		return "an engine that cannot list the images of the snapshots", nil
+	}
+	refs, err := lister.ImageTags(ctx, snapshotRepo)
+	if err != nil {
+		return "", fmt.Errorf("listing the images of the snapshots: %w", err)
+	}
+	known := map[string]bool{}
+	for _, snap := range state.Snapshots {
+		if snap != nil {
+			known[snapshotRef(snap.ID)] = true
+		}
+	}
+	for id := range state.Discarded {
+		known[snapshotRef(id)] = true
+	}
+	for _, ref := range refs {
+		if !known[ref] {
+			return "the image " + ref + ", which no snapshot of this daemon names", nil
+		}
+	}
+	return "", nil
 }
 
 // adoptOne takes over the volume that the engine has under the name en,

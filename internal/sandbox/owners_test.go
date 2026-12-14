@@ -118,17 +118,19 @@ func earlierVolume(eng *enginetest.Fake, name string) {
 	eng.AddVolume("boxfork-vol-"+name, map[string]string{LabelManaged: "true", LabelVolume: name})
 }
 
-// An upgrade from a build that put no mark on a volume. The daemon owns the
-// volumes of that build that a record of its state file mounts and that
-// --volume names. It leaves each other one, says so once in its log with
-// the flag that takes the volume over, and the flag makes the volume its
-// own from then on.
+// An upgrade from a build that put no mark on a volume, on an engine with a
+// second daemon. The daemon owns the volumes of that build that a record of
+// its state file mounts and that --volume names. It leaves each other one,
+// says so once in its log with the flag that takes the volume over, and the
+// flag makes the volume its own from then on.
 func TestAnUpgradeTakesOverTheVolumesThatItsStateNames(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 0, nil)
 	for _, name := range []string{"used", "models", "spare"} {
 		earlierVolume(e.eng, name)
 	}
+	// The volume of a second daemon, with its mark: that daemon can own a
+	// volume without a mark too.
 	other := mustVolume(t, e.m, "theirs")
 	path := filepath.Join(t.TempDir(), "state.json")
 	writeEarlier(t, path)
@@ -214,6 +216,143 @@ func TestAnUpgradeTakesOverTheVolumesThatItsStateNames(t *testing.T) {
 		if !strings.Contains(logged.String(), word) {
 			t.Errorf("the log does not say %q:\n%s", word, logged)
 		}
+	}
+}
+
+// An upgrade on an engine where nothing shows a second daemon: every
+// volume of the earlier build is the daemon's, also one that no sandbox
+// mounts and --volume does not name, such as a model cache that a person
+// uses now and then. It is in the list after the upgrade, with no flag, and
+// the log says how many the daemon took and why.
+func TestAnUpgradeOnAnEngineOfOneDaemonTakesOverEachVolume(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	for _, name := range []string{"used", "cache"} {
+		earlierVolume(e.eng, name)
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	writeEarlier(t, path)
+	// A trial container of gVisor that this daemon left at its start: its
+	// own mark, and no record. It shows no second daemon.
+	mark, _ := mustMark(t, path)
+	start(t, e, engine.CreateSpec{Name: "boxfork-probe-left", Image: "ubuntu:24.04", Labels: map[string]string{LabelManaged: "true", LabelID: "probe", LabelDaemon: mark}})
+	m, _ := beside(t, e, func(c *Config) {
+		c.StatePath = path
+		c.Log = slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	})
+	if got := names(volumes(t, m)); !slices.Equal(got, []string{"cache", "used"}) {
+		t.Fatalf("after the upgrade the daemon lists %v", got)
+	}
+	sb := mustCreate(t, m, CreateRequest{Volumes: []Mount{{Name: "cache", Path: "/cache"}}})
+	if got := mountsOf(t, e, sb.ID); len(got) != 1 || got[0].Volume != "boxfork-vol-cache" {
+		t.Fatalf("a new sandbox mounts %+v", got)
+	}
+	if err := m.Kill(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	// It happens once: the state file has the version of this build now, so
+	// a volume of an earlier build that turns up later is not taken.
+	earlierVolume(e.eng, "later")
+	m, logged := beside(t, e, func(c *Config) { c.StatePath = path })
+	if got := names(volumes(t, m)); !slices.Equal(got, []string{"cache", "used"}) {
+		t.Fatalf("after a second start the daemon lists %v", got)
+	}
+	if !strings.Contains(logged.String(), `take_over="--adopt-volume boxfork-vol-later"`) {
+		t.Fatalf("the log does not name the later volume:\n%s", logged)
+	}
+	if err := m.DeleteVolume(ctx, "cache"); err != nil {
+		t.Fatalf("deleting the volume it took over: %v", err)
+	}
+
+	// The log of the upgrade says how many it took, and why.
+	e2 := setup(t, 0, nil)
+	earlierVolume(e2.eng, "cache")
+	path2 := filepath.Join(t.TempDir(), "state.json")
+	writeEarlier(t, path2)
+	var info bytes.Buffer
+	beside(t, e2, func(c *Config) { c.StatePath = path2; c.Log = slog.New(slog.NewTextHandler(&info, nil)) })
+	if !strings.Contains(info.String(), "nothing on the engine shows a second daemon") || !strings.Contains(info.String(), "count=1") {
+		t.Fatalf("the log of the upgrade:\n%s", info.String())
+	}
+}
+
+// Each thing on the engine that shows a second daemon keeps the take-over
+// to the volumes that the state file names.
+func TestWhatShowsASecondDaemonAtAnUpgrade(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		put  func(t *testing.T, e *env)
+	}{
+		{"a container with the mark of another daemon", func(t *testing.T, e *env) {
+			start(t, e, engine.CreateSpec{Name: "boxfork-other", Image: "ubuntu:24.04", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_other", LabelDaemon: "another"}})
+		}},
+		{"a container of an earlier build that no record names", func(t *testing.T, e *env) {
+			start(t, e, engine.CreateSpec{Name: "boxfork-sbx_other", Image: "ubuntu:24.04", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_other"}})
+		}},
+		{"the image of a snapshot that the state file does not name", func(t *testing.T, e *env) {
+			e.eng.SetImage("boxfork-snapshot:otherdisk", engine.Image{Labels: map[string]string{LabelManaged: "true"}})
+		}},
+		{"a volume with the mark of another daemon", func(t *testing.T, e *env) {
+			e.eng.AddVolume("boxfork-vol-another-x", map[string]string{LabelManaged: "true", LabelVolume: "x", LabelDaemon: "another"})
+		}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			e := setup(t, 0, nil)
+			for _, name := range []string{"used", "spare"} {
+				earlierVolume(e.eng, name)
+			}
+			c.put(t, e)
+			path := filepath.Join(t.TempDir(), "state.json")
+			writeEarlier(t, path)
+			m, logged := beside(t, e, func(c *Config) { c.StatePath = path })
+			if got := names(volumes(t, m)); !slices.Equal(got, []string{"used"}) {
+				t.Fatalf("the daemon lists %v", got)
+			}
+			if !strings.Contains(logged.String(), "the engine shows a second daemon") {
+				t.Fatalf("the log does not say why:\n%s", logged)
+			}
+		})
+	}
+}
+
+// Two daemons of an earlier build on one engine, each with a sandbox that
+// mounts a volume of its own: that of B is suspended, so it has no container
+// but the image of its files. Neither upgrade takes a volume that the
+// records of the other mount, nor one that nothing names.
+func TestTwoDaemonsOfAnEarlierBuildTakeNothingOfEachOther(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	for _, name := range []string{"of-a", "of-b", "spare"} {
+		earlierVolume(e.eng, name)
+	}
+	ca := start(t, e, engine.CreateSpec{Name: "boxfork-sbx_a", Image: "ubuntu:24.04", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_a"},
+		Mounts: []engine.Mount{{Volume: "boxfork-vol-of-a", Path: "/a"}}})
+	e.eng.SetImage("boxfork-snapshot:bdisk", engine.Image{Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_b"}})
+	pathA := filepath.Join(t.TempDir(), "state.json")
+	writeFile(t, pathA, `{"version":1,"sandboxes":[{"id":"sbx_a","image":"ubuntu:24.04","state":"running","container_id":"`+ca+`","volumes":[{"name":"of-a","path":"/a"}]}]}`)
+	pathB := filepath.Join(t.TempDir(), "state.json")
+	writeFile(t, pathB, `{"version":1,"sandboxes":[{"id":"sbx_b","image":"ubuntu:24.04","state":"suspended","container_id":"","disk":"snap_bdisk","volumes":[{"name":"of-b","path":"/b"}]}],`+
+		`"snapshots":[{"id":"snap_bdisk","sandbox_id":"sbx_b","image":"ubuntu:24.04","created_at":"2026-12-01T00:00:00Z","temporary":true}]}`)
+
+	a, _ := beside(t, e, func(c *Config) { c.StatePath = pathA })
+	b, _ := beside(t, e, func(c *Config) { c.StatePath = pathB })
+	if got := names(volumes(t, a)); !slices.Equal(got, []string{"of-a"}) {
+		t.Fatalf("daemon A lists %v", got)
+	}
+	if got := names(volumes(t, b)); !slices.Equal(got, []string{"of-b"}) {
+		t.Fatalf("daemon B lists %v", got)
+	}
+	if err := a.DeleteVolume(ctx, "of-b"); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("A deletes the volume of B: %v", err)
+	}
+	if err := b.DeleteVolume(ctx, "of-a"); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("B deletes the volume of A: %v", err)
+	}
+	if got := say(t, b, "sbx_b", "echo back"); got != "back" {
+		t.Fatalf("the sandbox of B woke with %q", got)
+	}
+	if got := mountsOf(t, e, "sbx_b"); len(got) != 1 || got[0].Volume != "boxfork-vol-of-b" {
+		t.Fatalf("the sandbox of B mounts %+v", got)
 	}
 }
 

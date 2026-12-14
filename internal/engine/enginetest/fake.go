@@ -346,6 +346,20 @@ func (f *Fake) SetImage(ref string, img engine.Image) {
 	f.images[ref] = img
 }
 
+// ImageTags returns the references of the images of the repository.
+func (f *Fake) ImageTags(_ context.Context, repo string) ([]string, error) {
+	if err := f.fail("ImageTags"); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ref := range f.Images() {
+		if strings.HasPrefix(ref, repo+":") {
+			out = append(out, ref)
+		}
+	}
+	return out, nil
+}
+
 // Images returns the names of the images on the engine, sorted.
 func (f *Fake) Images() []string {
 	f.mu.Lock()
