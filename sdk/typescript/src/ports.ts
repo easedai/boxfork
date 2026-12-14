@@ -16,7 +16,7 @@ import * as net from "node:net";
 import * as tls from "node:tls";
 
 import { BoxforkError, BridgeCut, CloseNotConfirmed, DaemonUnreachable, fromResponse } from "./errors.js";
-import { type Connection, sandboxPath, trimSlashes } from "./http.js";
+import { type Connection, sandboxPath, trimSlashes, unreachableMessage } from "./http.js";
 
 /** The bytes of a port that a forward carries at one time, and that `recv` gives at most by default. */
 const PIECE = 1 << 16;
@@ -463,8 +463,8 @@ async function openBridge(conn: Connection, sandboxId: string, port: number): Pr
   try {
     wire = await connect(address);
   } catch (e) {
-    const reason = (e as { code?: string }).code || (e as Error).message;
-    throw new DaemonUnreachable(`the boxfork daemon at ${conn.url} could not be reached (${reason}); is "boxfork serve" running?`);
+    const code = (e as { code?: string }).code || "";
+    throw new DaemonUnreachable(unreachableMessage(conn.url, code || (e as Error).message, code));
   }
   try {
     const target = trimSlashes(address.pathname) + sandboxPath(sandboxId, "/ports/" + port);

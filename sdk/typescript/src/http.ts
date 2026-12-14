@@ -170,6 +170,50 @@ const SAFE = ["GET", "HEAD"];
 // 1.3.11 (the code of the error) and Node 26 (the code of its cause).
 const NOT_SENT = /^(ConnectionRefused|FailedToOpenSocket|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$|CERT|SSL|TLS/;
 
+// The codes of a connection that nothing listens for, on Bun and on Node.
+const REFUSED = /^(ConnectionRefused|ECONNREFUSED)$/;
+
+/**
+ * How long, in milliseconds, a request that changes nothing is sent again
+ * while the daemon restarts, as for an upgrade. The daemon refuses
+ * connections from the start of its stop until the new daemon listens: a few
+ * seconds, and some 10 seconds when its stop waits for long requests. A
+ * request that changes something is never sent again. Not a part of the API
+ * of the SDK: the tests change it.
+ */
+export const restart = { waitMs: 10_000 };
+
+/**
+ * The addresses of the daemons that answered this program. Only a request to
+ * one of them waits in a restart: a refused connection from a daemon that
+ * never answered is a daemon that was not started, or a wrong address, and a
+ * program must learn that at once.
+ */
+const answered = new Set<string>();
+
+/** How long to wait before a request goes again in a restart that began at `start`, or undefined once the restart took `restart.waitMs`. */
+function restartPause(start: number, pause: number): number | undefined {
+  const left = restart.waitMs - (Date.now() - start);
+  return left > 0 ? Math.min(pause, left) : undefined;
+}
+
+/**
+ * Why no daemon answered at `url`. `code` is the code of the failure, and
+ * `tried` how long, in milliseconds, the request was sent again, as it is in
+ * a restart of the daemon.
+ */
+export function unreachableMessage(url: string, reason: string, code: string, tried = 0): string {
+  if (REFUSED.test(code) && tried > 0) {
+    return `the boxfork daemon at ${url} could not be reached (${reason}), also after ${Math.round(tried / 1000)}s of tries: ` +
+      `it was stopped, or its restart takes longer; is "boxfork serve" running?`;
+  }
+  if (REFUSED.test(code)) {
+    return `the boxfork daemon at ${url} could not be reached (${reason}): it was stopped, or it restarts, as for an upgrade. ` +
+      `Nothing was sent, so nothing was done: send the request again once the daemon runs; is "boxfork serve" running?`;
+  }
+  return `the boxfork daemon at ${url} could not be reached (${reason}); is "boxfork serve" running?`;
+}
+
 export class Connection {
   readonly url: string;
   // Private, so that a connection, or a sandbox or toolkit that holds one,
@@ -252,46 +296,63 @@ export class Connection {
       init.body = body.bytes as BodyInit;
       if (!(body.bytes instanceof Uint8Array)) init.duplex = "half"; // a body sent as it is read
     }
-    let res: Response;
-    try {
-      res = await fetch(url, init);
-    } catch (e) {
-      const cause = (e as { cause?: { code?: string; message?: string } }).cause;
-      const code = cause?.code || (e as { code?: string }).code || "";
-      const reason = code || cause?.message || (e as Error).message;
-      if (once && !NOT_SENT.test(code)) {
-        throw new DaemonUnreachable(
-          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NODE_TIMEOUTS.includes(code) ? NODE_LIMIT : NO_LIMIT} ` +
-            "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
-        );
-      }
-      throw new DaemonUnreachable(
-        `the boxfork daemon at ${this.url} could not be reached (${reason}); is "boxfork serve" running?`,
-      );
-    }
-    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
-      const to = res.headers.get("Location");
-      await res.body?.cancel().catch(() => {});
-      throw fromResponse(res.status, "http_error",
-        `${this.#address.origin} answered with a redirect${to ? ` to ${JSON.stringify(to)}` : ""}, which the boxfork daemon ` +
-          `never does; it was not followed, so that the API key goes nowhere else. Check the address.`);
-    }
-    if (res.status >= 400) {
-      let code = "http_error";
-      const status = `${res.status} ${res.statusText}`.trim();
-      let message = GATEWAY.includes(res.status)
-        ? `the answer ${status} did not come from the boxfork daemon, which gives each error with a code: something between this program ` +
-          "and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took"
-        : `the daemon answered ${status}`;
+    // A restart of the daemon is refused connections, and 503
+    // daemon_stopping for a request that the stop of the old daemon ended.
+    // Only a request that changes nothing goes again, and it has no body.
+    // See `restart`.
+    const again = !once && answered.has(this.url);
+    const start = Date.now();
+    for (let pause = 100; ; pause = Math.min(2 * pause, 1000)) {
+      let res: Response;
       try {
-        const err = ((await res.json()) as { error?: { code?: string; message?: string } }).error;
-        if (err?.code && err.message) [code, message] = [err.code, err.message];
-      } catch {
-        // not JSON: the status line is all there is to say
+        res = await fetch(url, init);
+      } catch (e) {
+        const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+        const code = cause?.code || (e as { code?: string }).code || "";
+        const reason = code || cause?.message || (e as Error).message;
+        const wait = again && REFUSED.test(code) ? restartPause(start, pause) : undefined;
+        if (wait !== undefined) {
+          await new Promise((done) => setTimeout(done, wait));
+          continue;
+        }
+        if (once && !NOT_SENT.test(code)) {
+          throw new DaemonUnreachable(
+            `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NODE_TIMEOUTS.includes(code) ? NODE_LIMIT : NO_LIMIT} ` +
+              "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
+          );
+        }
+        throw new DaemonUnreachable(unreachableMessage(this.url, reason, code, again ? Date.now() - start : 0));
       }
-      throw fromResponse(res.status, code, message);
+      answered.add(this.url);
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        const to = res.headers.get("Location");
+        await res.body?.cancel().catch(() => {});
+        throw fromResponse(res.status, "http_error",
+          `${this.#address.origin} answered with a redirect${to ? ` to ${JSON.stringify(to)}` : ""}, which the boxfork daemon ` +
+            `never does; it was not followed, so that the API key goes nowhere else. Check the address.`);
+      }
+      if (res.status >= 400) {
+        let code = "http_error";
+        const status = `${res.status} ${res.statusText}`.trim();
+        let message = GATEWAY.includes(res.status)
+          ? `the answer ${status} did not come from the boxfork daemon, which gives each error with a code: something between this program ` +
+            "and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took"
+          : `the daemon answered ${status}`;
+        try {
+          const err = ((await res.json()) as { error?: { code?: string; message?: string } }).error;
+          if (err?.code && err.message) [code, message] = [err.code, err.message];
+        } catch {
+          // not JSON: the status line is all there is to say
+        }
+        const wait = again && code === "daemon_stopping" ? restartPause(start, pause) : undefined;
+        if (wait !== undefined) {
+          await new Promise((done) => setTimeout(done, wait));
+          continue;
+        }
+        throw fromResponse(res.status, code, message);
+      }
+      return res;
     }
-    return res;
   }
 
   /** Sends a request and returns its JSON answer, or undefined if it has none. */
