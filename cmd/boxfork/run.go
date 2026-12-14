@@ -856,8 +856,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		return ran
 	}
 	keepSandbox = true
+	// Without --rm the sandbox is kept in any case, so what stayed in it is
+	// no reason to give.
 	why := "the sandbox is kept"
-	if stayed {
+	if stayed && opt.rm {
 		why = "the lines above say what did not come back, so the sandbox is kept and --rm did not remove it"
 	}
 	sayKept(ctx, c, sb, inWork, withGit, why, opt.out)

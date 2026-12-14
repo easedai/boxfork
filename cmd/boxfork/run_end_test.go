@@ -666,6 +666,40 @@ func TestOutWithRmKeepsTheSandboxWhenOnlyAHeadStayedBehind(t *testing.T) {
 	}
 }
 
+// Without --rm the sandbox is kept whatever the copy out left behind, so the
+// end says that it is kept and nothing of --rm: the person did not ask for
+// it. The lines of what did not come back and the command that gets it stay.
+func TestOutWithoutRmSaysOnlyThatTheSandboxIsKept(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{
+			"/work/main.py":             "print('changed by the agent')\n",
+			"/work/.git/HEAD":           "ref: refs/heads/agent-work\n",
+			"/work/.git/objects/ab/cde": "the commits of the agent",
+		}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--dir", project(t), "--out", out, "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if len(s.kills()) != 0 {
+		t.Fatalf("the sandbox was removed without --rm: %v\n%s", s.kills(), o.stderr)
+	}
+	if strings.Contains(o.stderr, "--rm") {
+		t.Errorf("a run without --rm talks of --rm:\n%s", o.stderr)
+	}
+	id := s.ids()[0]
+	for _, want := range []string{
+		"did not come back",
+		"boxfork: the sandbox is kept: " + id + ",",
+		"get the work:  boxfork cp --with-git " + id + ":/work work-" + id + "\n",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+}
+
 // Where nothing stayed behind, --rm removes the sandbox as it says: the work
 // is on the disk of the person, whole.
 func TestOutWithRmRemovesTheSandboxWhenEverythingCameBack(t *testing.T) {
