@@ -359,8 +359,9 @@ The helper in [internal/guest/session.go](../../internal/guest/session.go) thus 
    It sends `SIGKILL` 2.5 seconds later. It ends with the code 129 after 3.75 seconds, thus within 5 seconds in all.
    This holds also while output waits for the engine, and while a write to the input of the program waits.
 
-   A program on a terminal gets the hangup of a terminal instead (decision 45): `SIGHUP` and then `SIGCONT`, and no `SIGKILL`.
-   The helper waits for the program for a maximum of 3.75 seconds, and then ends with the code 129.
+   A program on a terminal gets the hangup of a terminal instead (decision 45). It and its foreground get `SIGHUP` and then `SIGCONT`, and no `SIGKILL`.
+   The helper waits for the program for a maximum of 2 seconds, and then ends with the code 129.
+   Before it ends, it types `Ctrl-U` and `Ctrl-D` at the terminal for a program that still reads it.
    A job that left the session of the terminal, or that ignores `SIGHUP`, stays, as on Linux.
 2. **No frame for four beats.** The engine sends `FrameBeat` each 15 seconds, and the spec gives that period in `beat_ms`.
    The constant is `DefaultSessionBeat`, and the setting `SessionBeat` of the engine. A helper that waits for a frame and gets none for four periods, 60 seconds, ends as in rule 1.

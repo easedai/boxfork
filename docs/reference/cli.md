@@ -858,14 +858,24 @@ This is the same on Docker with gVisor, at the trusted level, in the process iso
 |---|---|---|
 | The shell exits: `exit`, or `Ctrl-D` at the prompt | The program in the foreground of the terminal. At the prompt, that is the shell itself. | Each job in the background |
 | The shell ends for a different reason, for example a kill | The program in the foreground of the terminal | Each job in the background |
-| The client goes away: you close the window, `boxfork` gets `SIGINT`, `SIGTERM` or `SIGKILL`, the network breaks, the daemon stops or restarts, or Kubernetes cuts the session | The shell, and then `SIGCONT`. Bash then sends `SIGHUP` to each of its jobs, and ends. | A job under `nohup`, a job in a session of its own (`setsid`, `tmux`, `screen`), and a job that the shell disowned |
+| The client goes away: you close the window, `boxfork` gets `SIGINT`, `SIGTERM` or `SIGKILL`, the network breaks, the daemon stops or restarts, or Kubernetes cuts the session | The shell and the program in the foreground of the terminal, and then `SIGCONT`. Bash then sends `SIGHUP` to each of its jobs, and ends. | A job under `nohup`, a job in a session of its own (`setsid`, `tmux`, `screen`), and a job that the shell disowned |
 
 In each case, a stopped job that has no parent in the session any more gets `SIGHUP` and then `SIGCONT`.
 Bash itself ends its stopped jobs when you type `exit` two times.
 Nothing else in the sandbox gets a signal from the end of a session.
 
+After the client went away, the terminal is dead, as on Linux: a program that reads it reads its end.
+Thus a shell that ignores `SIGHUP` ends too.
+So does a nested shell under `su`, or under a program that passes `SIGHUP` on to nobody.
+On Docker that takes 2 seconds at most.
+A program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux, until it ends or until the sandbox ends.
+
+`Ctrl-Z` stops a job of a shell, and the shell gives you `jobs`, `fg` and `bg`.
+A program that the session starts in place of a shell, as `boxfork shell <sandbox> -- python3`, does not stay stopped: no shell is there to continue it.
+
 A program that you start in the background of a shell thus runs on after `exit`, as on Linux.
 It uses processes and memory of the sandbox until it ends, or until the sandbox ends.
+The session ends with the shell all the same. A job that goes on writing to the terminal keeps it open for 1 second at most.
 End it with `kill %1`, or with `kill` and its process ID, before you exit.
 
 To keep a program after the terminal closes, start it in one of these ways:

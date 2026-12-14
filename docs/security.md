@@ -1479,9 +1479,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
   A terminal that answers a sequence with text sends that text back into the sandbox.
   This is the same exposure as `ssh` to a machine that you do not trust; `boxfork exec` gives you the output as data instead.
 - **The end of a terminal session.** The end of a session on a terminal follows the rules of a terminal of Linux (decision 45).
-  When its client goes away, its program gets `SIGHUP` and then `SIGCONT`, and a shell passes `SIGHUP` to its jobs.
+  When its client goes away, its program and its foreground get `SIGHUP` and then `SIGCONT`, and a shell passes `SIGHUP` to its jobs.
   A job under `nohup`, `setsid` or `disown` stays, and so does a job in the background of a shell that exits.
-  A program can also ignore `SIGHUP`.
+  A program that ignores `SIGHUP` and does not read its terminal stays too, as on Linux.
   Such a process stays until the sandbox goes, and it keeps the sandbox from a suspension while it runs.
 
   Give each sandbox a timeout; `--max-timeout` makes the daemon refuse a sandbox without one.

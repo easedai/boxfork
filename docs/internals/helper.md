@@ -214,8 +214,15 @@ It keeps the rules of a terminal for its program, as `term` does (decision 45):
 
 - When the program ends, the group in the foreground of its terminal gets `SIGHUP`.
   An orphaned group of its session with a stopped process gets `SIGHUP` and then `SIGCONT`.
-- When the engine goes away, or the helper gets `SIGHUP` from `hangup`, the program gets `SIGHUP` and then `SIGCONT`.
-  The helper waits for the program for a maximum of 3.75 seconds, and then ends. It does not kill the program.
+- When the engine goes away, or the helper gets `SIGHUP` from `hangup`, it hangs the terminal up as `term` does.
+  The helper waits for the program for a maximum of 2 seconds, and does not kill it.
+  It then types `Ctrl-U` and `Ctrl-D` at the terminal, and ends, which closes its end of the terminal.
+
+  The terminal of gVisor does not end a read that starts after its far end closed.
+  These characters end the read of a program that still reads it.
+  `Ctrl-U` drops a line that the person did not send, as Linux drops it at a hangup.
+- A stop of the program by a stop signal of the terminal is continued, as `term` does.
+- The output ends once the program ended. What an output held at that end comes, and then 300 ms without output, or 1 second after the end, ends it.
 
 A session without a terminal ends as before: each of its processes gets `SIGHUP`, and `SIGKILL` 2.5 seconds later.
 
@@ -228,11 +235,16 @@ The kernel of gVisor does not signal the foreground when the leader of a session
 
 - The helper is the leader of the session of the terminal, as the exec makes it.
   It runs the program as its child, in a process group of its own, in the foreground of the terminal.
-- On `SIGHUP` it sends `SIGHUP` and then `SIGCONT` to the program. That is what the kernel sends the leader of a session when the far end of its terminal closes.
-- When the program ends, `leaderGone` reads `/proc`. The group in the foreground of the terminal gets `SIGHUP`.
+- On `SIGHUP`, `hangUp` reads the group in the foreground of the terminal first. It then sends `SIGHUP` and then `SIGCONT` to the program and to that group.
+  That is what the kernel sends when the far end of a terminal closes.
+  The helper then waits for the program for a maximum of 2 seconds, and ends. Docker then closes its end of the terminal.
+- `waitProgram` learns of the end of the program with `waitid` and `WNOWAIT`, before the program is collected.
+- When the program ends, `leaderGone` reads `/proc`. The group in the foreground of the terminal gets `SIGHUP`, except after a hangup.
   A group of the session with a stopped process and no parent in the session outside the group gets `SIGHUP` and then `SIGCONT`.
   Where the kernel did this already, as Linux does, the processes no longer have the terminal or are no longer stopped.
   Thus nothing is sent twice.
+- A stop of the program by `SIGTSTP`, `SIGTTIN` or `SIGTTOU` is continued with `SIGCONT`: Linux drops such a stop for a program that leads its session.
+- Each signal goes to the processes of a group that are alive, in the session, and on the terminal, as `/proc/<pid>/stat` says at that moment. It never goes to a number.
 - It then takes the foreground for its own group, and ends with the status of the program: 128 and the number of the signal for a program that a signal ended.
 - A program that is not on the `PATH` gives the status 127, and one that cannot run gives 126.
 

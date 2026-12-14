@@ -32,6 +32,10 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   When the shell ends, the program in the foreground of the terminal gets `SIGHUP`, and a stopped job gets `SIGHUP` and `SIGCONT`.
   Before, under gVisor and on Kubernetes, such a program kept the terminal and ran on.
 
+  A nested shell under `su`, or under a program that passes `SIGHUP` on to nobody, now ends with the terminal too.
+  So does a shell that ignores `SIGHUP`.
+  `Ctrl-Z` no longer stops for good a program that a session starts in place of a shell.
+
   On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
   A sandbox that an earlier release made keeps the end of before.
   [What ends with a session on a terminal](docs/reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case, and [decision 45](docs/decisions.md#45-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure.
@@ -244,7 +248,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   If a later Node hides the dispatcher of its `fetch` from the SDK, `run` without a callback asks for a stream with the empty line. The result is the same.
   The SDK of this release has no such limit also with a daemon of 0.4.1. [Decision 44](docs/decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
 - `boxfork mcp` gives the 502, 503 or 504 of a proxy without the words `The boxfork daemon refused the call`.
-- In the process isolation mode, a shell on a terminal that exits ends its session also while a job in the background holds the terminal. Before, the client waited until the job ended.
+- In the process isolation mode, a shell on a terminal that exits ends its session.
+  This holds also while a job in the background holds the terminal or writes to it.
+  Before, the client waited until the job ended.
   A client that goes away no longer kills the shell before the shell can pass the hangup to its jobs.
 - `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
   Before, a program in the sandbox changed a file to a link after the listing.

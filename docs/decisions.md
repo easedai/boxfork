@@ -2351,18 +2351,32 @@ The job under `nohup` stayed in each case.
 
 - The end of a session on a terminal follows the rules of a terminal of Linux, on each engine:
   - When the far end of the terminal goes away, the program of the session gets `SIGHUP` and then `SIGCONT`.
+    The process group in the foreground at that moment gets them too, and a program that reads the terminal from then on reads its end.
     The far end is the client, its connection, the daemon, or the API service on Kubernetes.
     The program does with the signal what it does on Linux. Bash sends `SIGHUP` to each job that it did not disown, and ends.
   - When the program of the session ends, for any reason, the process group in the foreground of the terminal gets `SIGHUP`.
+    After a hangup, the group that had the foreground at the hangup got it already, and no other group gets it.
     A group of the session with a stopped process and no parent in the session outside the group gets `SIGHUP` and then `SIGCONT`.
+  - A stop signal of the terminal (`SIGTSTP`, `SIGTTIN`, `SIGTTOU`) does not stop the program that the session starts. No shell is there to continue it.
   - No other process gets a signal from the end of a session.
-- The process isolation mode keeps the rules with the kernel. The daemon holds the far end of the terminal, so the close of the stream is a real hangup.
-  The daemon no longer kills the program at that close. The output of the session ends once the program ended and nothing came for 300 ms.
+- A signal goes to processes, never to a number. A group gets it through each process that is alive at that moment, in the session, and on the terminal.
+  The number of a group or of a program that ended can belong to a new process.
+- The process isolation mode keeps the rules with the kernel. The daemon holds the far end of the terminal, so the close of the stream is a hangup of the real kernel.
+  The daemon sends no signal there, and no longer kills the program at that close.
+  The output of the session ends with the program. It carries what the terminal held at the end, and then ends after 300 ms without output, or 1 second after the end.
 - On Docker, with gVisor and at the trusted level, the helper keeps the rules. The daemon starts the program as `/.boxfork/guest term -- <program>`.
   The helper is the leader of the session of the terminal. It runs the program as its child, in a group of its own, in the foreground.
-  It passes `SIGHUP` on to the program as the kernel sends it to a leader.
-  It signals the groups of the terminal when the program ends.
+  It signals the groups of the terminal at a hangup and when the program ends.
+  It continues the program after a stop signal of the terminal.
+
+  After a hangup the helper waits for the program for 2 seconds at most, and then ends. Docker then closes the far end of the terminal.
 - On Kubernetes, `guest session` keeps the same rules for the terminal that it gives its program. Its second image is `guest session term`.
+  It holds the far end of the terminal. Its output ends with the program, as in the process mode.
+
+  At a hangup it waits for the program for 2 seconds at most, and then ends, which closes the far end.
+  The terminal of gVisor does not end a read that starts after its far end closed.
+  Thus the helper first types `Ctrl-U` and `Ctrl-D` at the terminal, so a program that still reads it reads its end.
+  `Ctrl-U` drops a line that the person did not send, as Linux drops it at a hangup.
 - The mark of a session on a terminal starts with `tty_`, for example `BOXFORK_SESSION=tty_abc`.
   `guest hangup` sends `SIGHUP` to the leader of the helper with that mark, and to no other process.
 - A session without a terminal and a port bridge keep decision 24: each process with the mark gets `SIGHUP`.
@@ -2372,7 +2386,20 @@ The job under `nohup` stayed in each case.
 - `boxfork exec` and `run_steps` do not change: a command has no terminal.
 
 After the change, each case of the table gave the result of Linux on each engine.
-`scripts/proof/shell.sh` holds the three kinds of end with 17 checks, on Docker with gVisor, in the process mode and on Kubernetes.
+
+An independent review found more cases on the first build of this decision. The first build passed `SIGHUP` to the program only, and read the foreground when the program ended.
+It signalled a group by its number. A shell that takes the terminal back before it ends hid the foreground of the hangup from it.
+
+| Case | Linux | First build | Now |
+|---|---|---|---|
+| A nested shell in the foreground, under `sh -c`, `python3` or `su`, and the client goes away | The job in the foreground and the nested shell end. The job in the background of the nested shell runs on. | Under gVisor, each process ran on | As on Linux, on Docker with gVisor, at the trusted level, in the process mode and on Kubernetes |
+| A shell that ignores `SIGHUP`, and the client goes away | The shell reads the end of the terminal and ends | On Docker, the shell and the helper stayed for good | As on Linux. On Docker it ends within 2 seconds. |
+| `Ctrl-Z` at a program that the session starts, not a shell | The stop is dropped | At the trusted level, the program stayed stopped | The program runs to its end |
+| A shell exits while a job in its background writes each 100 ms | The session ends | In the process mode, the client waited for good | The session ends within 1 second |
+| The number of a foreground group that ended belongs to a new process | It gets nothing | At the trusted level, it got `SIGHUP` in 3 of 3 runs | It got nothing in 20 of 20 runs |
+
+`su` cannot change the user at the trusted level, which has no capabilities, so that case ran under gVisor only.
+`scripts/proof/shell.sh` holds these cases with 33 checks, on Docker with gVisor, in the process mode and on Kubernetes.
 
 **Reason.**
 
@@ -2381,7 +2408,12 @@ After the change, each case of the table gave the result of Linux on each engine
   A rule that sends `SIGHUP` to each process with the terminal ends that job, and Linux does not end it.
 - **A leader in the sandbox, not a signal by the mark.** The kernel signals the groups of a session, which the leader of the session knows.
   The mark of decision 24 is in each process that got the environment, also in one that left the session on purpose.
-- **A leader process, and not a command of the daemon after the end.** The leader waits for its program with `wait4` and reads the foreground of its own terminal.
+- **The foreground of the hangup, read before the signal.** A shell that gets `SIGHUP` gives the terminal back to its own group before it ends. Linux signals the group that had the foreground at the hangup.
+- **Processes, not numbers.** The kernel signals a group that it knows. The helper reads a number, and on a real kernel the number of a group that ended stays in the foreground of the terminal.
+  The helper learns of the end of its program with `waitid` and `WNOWAIT`, before it collects the program.
+  Thus the number of the program stays its own until the signals went.
+- **The end of the leader closes the terminal on Docker.** The helper holds no end of the terminal there. When the exec ends, Docker closes its end, and a program that reads the terminal reads its end, as on Linux.
+- **A leader process, and not a command of the daemon after the end.** The leader waits for its program with `waitid` and reads the foreground of its own terminal.
   A command that the daemon sends later must find the session again.
   The process ID of a leader that ended can then belong to a new process.
 - **No path of the bytes through the helper on Docker.** The leader holds no end of the terminal and carries no byte, so decision 24 stays as it is.
@@ -2402,14 +2434,18 @@ After the change, each case of the table gave the result of Linux on each engine
 - On Docker, a session on a terminal is two processes in the sandbox: the helper and the program. `ps` shows the helper as the parent of the shell, and the shell is not the leader of its session.
 - The first session on a terminal of each container costs one more exec, the question of the build.
 - A job in the background of a shell that exits stays, as on Linux, and uses the processes of the sandbox until it ends.
-- A program of the session that ignores `SIGHUP` stays until the sandbox ends, as on Linux.
+- A program that ignores `SIGHUP` and does not read its terminal stays until the sandbox ends, as on Linux.
+  One that reads its terminal reads its end, on Docker 2 seconds after the hangup at the latest.
+- A program of a session on Docker that a stop signal of the terminal stopped runs on at once. On Linux the stop does not take place at all.
+- After its program ended, a session waits 1 second at most for the rest of the output of a job that writes on.
 - What a shell does with `SIGHUP` is the work of the shell. The measure used `bash`. A different shell does what it does on Linux.
 - A sandbox with a helper of a build before 9 keeps the hangup of before until somebody makes it again.
 - Under gVisor, the processes of a session keep the terminal in `/proc/<pid>/stat` after its leader ended. Linux takes it away. No signal depends on this.
 
 Source:
 
-- `runTerm`, `leaderGone` and `afterLeader` in [internal/guest/term.go](../internal/guest/term.go), and `hangUpIn` in [internal/guest/hangup.go](../internal/guest/hangup.go).
-- `endAll` and `runSession` in [internal/guest/session.go](../internal/guest/session.go).
+- `runTerm`, `termLeader`, `foreground` and `afterLeader` in [internal/guest/term.go](../internal/guest/term.go), and `waitProgram` in [internal/guest/term_linux.go](../internal/guest/term_linux.go).
+- `hangUpIn` in [internal/guest/hangup.go](../internal/guest/hangup.go).
+- `endAll`, `runSession` and `pump.finish` in [internal/guest/session.go](../internal/guest/session.go).
 - `leadsTerminal` and `Shell` in [internal/sandbox/shell.go](../internal/sandbox/shell.go), and `engine.TerminalRules` in [internal/engine/engine.go](../internal/engine/engine.go).
 - `ExecTTY`, `ttyOut` and `run.Close` in [internal/engine/process/exec_linux.go](../internal/engine/process/exec_linux.go).
