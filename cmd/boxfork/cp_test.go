@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -279,6 +280,81 @@ func TestCpOutToTheNameOfADirectoryNamesTheDirectory(t *testing.T) {
 	}
 	if st, err := os.Lstat(inTheWay); err != nil || !st.IsDir() {
 		t.Errorf("the directory in the way is now %v (%v)", st, err)
+	}
+}
+
+// A directory that cp must make for a destination with .. in it is refused
+// before anything is made. After a link, .. is the parent of the target of
+// the link: mkdir -p made the directory there, and the file went to the
+// path without the link and the .., with a message that the directory did
+// not exist. Without a link, a/../b/ left an empty a.
+func TestCpOutRefusesToMakeADirectoryForAPathWithDotDot(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "elsewhere", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "elsewhere", "deep"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	before := inside(t, home)
+	for _, to := range []string{
+		filepath.Join(home, "link") + "/../yy/",
+		filepath.Join(home, "x") + "/../y/",
+	} {
+		o := c.run("cp", id+":"+src, to)
+		if o.status != 1 || !strings.Contains(o.stderr, "boxfork cp makes no directory for "+to+", because the path holds ..") {
+			t.Errorf("cp to %s: %+v, want status 1 and the reason", to, o)
+		}
+		if now := inside(t, home); !reflect.DeepEqual(now, before) {
+			t.Errorf("cp to %s changed the directory from %v to %v", to, before, now)
+		}
+	}
+	// Without the separator nothing is made either, so the message does not
+	// advise the separator, which the copy then refuses.
+	to := filepath.Join(home, "x") + "/../nope/r.json"
+	o := c.run("cp", id+":"+src, to)
+	if o.status != 1 || !strings.Contains(o.stderr, "the directory "+filepath.Join(home, "x")+"/../nope does not exist; make it first") || strings.Contains(o.stderr, "give ") {
+		t.Errorf("cp to %s: %+v, want status 1 and the directory without advice of a separator", to, o)
+	}
+}
+
+// A directory that is there takes the file at the path that the kernel reads,
+// also where a .. follows a link. filepath.Join took the link and the .. away
+// together, and the file went to another directory of the same name, or the
+// message said that the directory did not exist.
+func TestCpOutWritesIntoTheDirectoryThatThePathNames(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	named := filepath.Join(home, "elsewhere", "yy")
+	for _, d := range []string{filepath.Join(home, "elsewhere", "deep"), named, filepath.Join(home, "yy")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(home, "elsewhere", "deep"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ to, at string }{
+		{filepath.Join(home, "link") + "/../yy/", filepath.Join(named, "r.json")},
+		{filepath.Join(home, "link") + "/../yy", filepath.Join(named, "r.json")},
+		{filepath.Join(home, "link") + "/../yy/other.json", filepath.Join(named, "other.json")},
+	} {
+		os.Remove(tc.at)
+		if o := c.run("cp", id+":"+src, tc.to); o.status != 0 {
+			t.Errorf("cp to %s: %+v", tc.to, o)
+			continue
+		}
+		if got, err := os.ReadFile(tc.at); err != nil || string(got) != `{"ok":true}` {
+			t.Errorf("cp to %s: %s holds %q (%v), want the file of the sandbox", tc.to, tc.at, got, err)
+		}
+		if other := inside(t, filepath.Join(home, "yy")); len(other) != 0 {
+			t.Errorf("cp to %s wrote %v in the other directory yy", tc.to, other)
+		}
 	}
 }
 

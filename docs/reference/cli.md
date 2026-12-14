@@ -1024,6 +1024,8 @@ So the copy of one file has the bounds and the modes of the copy of a tree.
   The file then goes into that directory.
   `cp` and `docker cp` stop with an error when such a directory is not there.
   This command makes it, because the first copy out of a sandbox often goes into a new directory, for example `./out/`.
+  If the command must make a directory and the target holds `..`, the command stops with status 1 and makes nothing.
+  After a link, `..` is the parent of the target of the link, and not the directory before the link.
 - If the target does not end with `/`, the directory of the target must exist.
   If it does not exist, the command stops with status 1, and the message names that directory.
   The command does not make the directory, because a mistake in the path then makes nothing on your machine.
@@ -1073,7 +1075,7 @@ $ boxfork cp --with-git sbx_k3v7q2mzj5xw4n6a:/work ./work-with-git
 ```
 
 A copy of one file prints nothing when it is successful.
-A path that ends in `/` names a directory, and the file goes into it with its own name. The command makes the directory when it is not there.
+A path that ends in `/` names a directory, and the file goes into it with its own name. The command makes the directory when it is not there and the path holds no `..`.
 A copy of a directory writes its lines on the standard error output.
 
 On a daemon with `--isolation process`, a sandbox writes only in its folder and in the volumes that it mounts read-write.
