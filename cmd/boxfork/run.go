@@ -751,7 +751,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// The program starts as each later run of this setup starts it:
 			// in a new sandbox from the cache, without the network. The
 			// sandbox of the setup goes first, so that its GPUs are free.
-			if err := c.Kill(ctx, sb.ID); err != nil {
+			// The daemon finishes a removal that it started also when the
+			// client goes away (kill in internal/api/server.go), so a signal
+			// must not make the run give up on the answer and then say that
+			// the sandbox stays: the call keeps a context of its own.
+			away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			err := c.Kill(away, sb.ID)
+			cancel()
+			if err != nil {
 				return fmt.Errorf("removing the sandbox %s of the setup: %s", sb.ID, fromSandbox(err))
 			}
 			create.Image, create.Snapshot, create.Network = "", snap.ID, &off

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,8 @@ type stub struct {
 
 	mu   sync.Mutex
 	sent []sentRequest
-	// made are the sandboxes created, and killed the ones removed, in order.
+	// made are the sandboxes created, and killed each removal asked for, the
+	// ones answered with 404 as well, in order.
 	made, killed, snapshots []string
 	// taken are the metadata of each snapshot taken.
 	taken []map[string]string
@@ -64,6 +66,11 @@ type stub struct {
 	// vanished makes the daemon answer that there is no sandbox with that
 	// id, as it answers for a sandbox whose timeout passed.
 	vanished bool
+	// killTakes is the time that the removal of a sandbox takes, as the
+	// removal of a container takes time. Like the daemon (kill in
+	// internal/api/server.go), the stub finishes a removal whose client went
+	// away, and answers a later removal of that sandbox with 404.
+	killTakes time.Duration
 	// snapshotGone refuses a create from a snapshot, as a daemon refuses
 	// one whose files the engine no longer has.
 	snapshotGone bool
@@ -287,9 +294,20 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/v1/snapshots/"):
 		w.WriteHeader(http.StatusOK)
 	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/v1/sandboxes/"):
+		id := strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/")
 		s.mu.Lock()
-		s.killed = append(s.killed, strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"))
+		again := slices.Contains(s.killed, id)
+		s.killed = append(s.killed, id)
 		s.mu.Unlock()
+		if again {
+			api.WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
+			return
+		}
+		select {
+		case <-time.After(s.killTakes):
+		case <-r.Context().Done():
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/exec") && strings.Contains(raw, "command -v"):
 		s.lookUp(w, raw)
