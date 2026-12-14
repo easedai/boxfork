@@ -123,7 +123,7 @@ Rules:
   [Decision 30](../decisions.md#30-the-typescript-sdk-refuses-a-proxy-for-a-local-daemon-and-names-the-line-that-goes-around-it) gives the reason.
 - The SDK sends a request that changes something one time. Such a request uses `POST`, `PUT`, `PATCH` or `DELETE`.
   Examples are a command, a write, a create, a kill, a snapshot, a fork and a reset.
-- If the connection of such a request closes before the answer, the SDK does not send the request again.
+- If the connection of such a request closes before the end of the answer, the SDK does not send the request again.
   The SDK cannot know if the daemon did the request. It throws `DaemonUnreachable`. The message says that the connection was lost and that the daemon can have done the request.
   Look at the state of the sandbox before you send the request again.
 - The SDK sends a `GET` request again in one case only, a restart of the daemon.
