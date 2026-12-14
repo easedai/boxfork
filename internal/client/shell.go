@@ -101,7 +101,7 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, c.unreachable(err)
+		return nil, c.unreachable(err, 0)
 	}
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		defer res.Body.Close()

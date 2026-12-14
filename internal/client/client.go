@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"boxfork/internal/api"
@@ -49,11 +50,49 @@ type Client struct {
 	// BOXFORK_URL was never set, and the address alone does not say what to
 	// change, so the errors at it name the variable.
 	guessed bool
+
+	// answered is set once the daemon answered a request of this client. A
+	// daemon that answered and then refuses a connection restarts, or was
+	// stopped: see restartWait. A Client that was not made by New has none,
+	// and does not wait in a restart.
+	answered *atomic.Bool
 }
 
-// unreachable says that no daemon answered at the client's address.
-func (c *Client) unreachable(err error) error {
-	err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+// restartWait bounds how long a request that changes nothing is sent again
+// while the daemon restarts, as for an upgrade. The daemon refuses
+// connections from the start of its stop until the new daemon listens: a
+// few seconds, and some 10 seconds when its stop waits for long requests.
+//
+// Only a client that the daemon answered before waits, because a refused
+// connection says nothing more: a daemon that was never started, or an
+// address that is wrong, must not cost a person 10 seconds for each command,
+// nor the installer, which asks again each second, 10 times its minute. A
+// request that changes something is never sent again: the person sends it
+// again once the daemon runs.
+var restartWait = 10 * time.Second
+
+// refused reports whether a request failed because nothing listens at the
+// address of the daemon. Nothing of the request was sent then.
+func refused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
+
+// repeatable reports whether a request of the method changes nothing, so
+// that it can be sent again.
+func repeatable(method string) bool { return method == http.MethodGet || method == http.MethodHead }
+
+// unreachable says that no daemon answered at the client's address. tried
+// is how long the client sent the request again, as it does in a restart of
+// the daemon.
+func (c *Client) unreachable(err error, tried time.Duration) error {
+	switch {
+	case refused(err) && tried > 0:
+		err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w), also after %s of tries: it was stopped, or its restart takes longer; is \"boxfork serve\" running?",
+			c.URL, unwrapURL(err), tried.Round(time.Second))
+	case refused(err):
+		err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w): it was stopped, or it restarts, as for an upgrade. "+
+			"Nothing was sent, so nothing was done: send the request again once the daemon runs; is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+	default:
+		err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+	}
 	if c.guessed {
 		err = fmt.Errorf("%w This is the default address, as neither --url nor BOXFORK_URL gives one: for a daemon on another machine, set BOXFORK_URL to its address", err)
 	}
@@ -211,7 +250,7 @@ func New(addr, key string) (*Client, error) {
 		tr.TLSClientConfig = conf
 		hc.Transport = tr
 	}
-	return &Client{URL: addr, Key: key, HTTP: hc, upgrade: upgradeHTTP(hc), guessed: guessed}, nil
+	return &Client{URL: addr, Key: key, HTTP: hc, upgrade: upgradeHTTP(hc), guessed: guessed, answered: new(atomic.Bool)}, nil
 }
 
 // PinEnv names a certificate file. With it set, a daemon reached over HTTPS
@@ -268,8 +307,72 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	// Whether the request went out, to tell a daemon that could not be
-	// reached from a connection that ended while the daemon had the request.
+	// A restart of the daemon is refused connections, and 503
+	// daemon_stopping for a request that the stop of the old daemon ended.
+	// Only a request that changes nothing goes again, and it has no body.
+	again := repeatable(method) && c.answered != nil && c.answered.Load()
+	start := time.Now()
+	for pause := 100 * time.Millisecond; ; pause = min(2*pause, time.Second) {
+		res, wrote, err := c.send(ctx, method, u, body, contentType, header)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// A refused connection first: the transport sends a GET on a
+			// new connection when the kept one is gone, as it is after a
+			// restart, so the GET went out on the old one and then met the
+			// refusal. A request that changes something goes out once.
+			if wrote && !refused(err) {
+				return nil, c.lost(method, err)
+			}
+			if !again || !refused(err) {
+				return nil, c.unreachable(err, 0)
+			}
+			if !wait(ctx, start, pause) {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, c.unreachable(err, time.Since(start))
+			}
+			continue
+		}
+		if c.answered != nil {
+			c.answered.Store(true)
+		}
+		if again && res.StatusCode == http.StatusServiceUnavailable {
+			e := answerErr(res)
+			res.Body.Close()
+			if e.Code == "daemon_stopping" && wait(ctx, start, pause) {
+				continue
+			}
+			return nil, e
+		}
+		return c.checked(res)
+	}
+}
+
+// wait waits pause before a request goes again in a restart of the daemon.
+// It reports false, at once, when the restart took restartWait already, and
+// when ctx ends.
+func wait(ctx context.Context, start time.Time, pause time.Duration) bool {
+	left := restartWait - time.Since(start)
+	if left <= 0 {
+		return false
+	}
+	t := time.NewTimer(min(pause, left))
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// send sends one request, and reports whether the request went out: that
+// tells a daemon that could not be reached from a connection that ended
+// while the daemon had the request.
+func (c *Client) send(ctx context.Context, method, u string, body io.Reader, contentType string, header []string) (*http.Response, bool, error) {
 	var wrote atomic.Bool
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(w httptrace.WroteRequestInfo) {
 		if w.Err == nil {
@@ -278,7 +381,7 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	}})
 	req, err := http.NewRequestWithContext(traced, method, u, body)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	if contentType != "" {
@@ -288,15 +391,12 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 		req.Header.Set(header[i], header[i+1])
 	}
 	res, err := c.HTTP.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if wrote.Load() {
-			return nil, c.lost(method, err)
-		}
-		return nil, c.unreachable(err)
-	}
+	return res, wrote.Load(), err
+}
+
+// checked gives an answer of the daemon that is not an error, and the
+// error of any other answer.
+func (c *Client) checked(res *http.Response) (*http.Response, error) {
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		res.Body.Close()
 		return nil, &Error{Status: res.StatusCode, Code: "http_error", Message: fmt.Sprintf(
