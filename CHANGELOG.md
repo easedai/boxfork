@@ -150,9 +150,16 @@ These changes of this release change what a script or a client gets. Each item g
   That status was 128 under gVisor for a program for another CPU. Under runc it was 255 for a program for another CPU or a script whose interpreter is not there.
 - A terminal session of the process isolation mode whose program cannot start ends with 127 or 126 and the sentence. Before: 1, with the words `guest confine: ...` of the launcher.
 - `boxfork run` in the process isolation mode, for a program that is not on the `PATH` of the sandbox, exits with 127. Before: 1.
-- At the limit of processes of a sandbox, a command and a file call give 409 `not_started`.
+- At the limit of processes of a sandbox, a command, a file call and a port bridge give 409 `not_started`.
   The message names the limit and `--pids-limit`, and the words of the engine or of the sandbox follow in quotation marks.
   A command with a stream gets an `error` event with the code `not_started`, and the SDKs raise `APIError` with that code. The status of `boxfork exec` stays 1.
+  Sometimes the helper starts, and then the kernel does not start the program for want of a process.
+  The command then gets the `exit_code` 126, and its sentence names the limit.
+- A port bridge whose helper answers nothing, or answers a line that is not `OK` or `ERR`, gives 409 `not_started`. Before: 500.
+  A file call whose first answer is not an answer of the helper gives 409 `not_started` too. Before: 500 `internal` with `bad answer from the sandbox helper`.
+- A terminal session on Docker in a working directory that its user cannot enter ends with 126 and the sentence that names the user.
+  Before, the engine entered the directory as root, and the program started there.
+  A working directory that is a file gives 126 as well. Before, gVisor started the program with that file as its working directory.
 
   Before: 500 `internal` with `bad answer from the sandbox helper` for a file call, and `frame too large: 1128865906 bytes` in the `error` event of a command with a stream.
   In the process isolation mode, a command said that its connection was lost, with a trace of 30 lines of the Go runtime.

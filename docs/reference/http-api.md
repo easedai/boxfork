@@ -1147,7 +1147,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
 | 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. On Kubernetes, also a helper before the session command. Create the sandbox again, or make it again from a snapshot of it. |
-| 409 | `not_started` | The engine could not start the helper that carries the connection. For example, the sandbox is at its limit of processes. |
+| 409 | `not_started` | The sandbox did not start the helper that carries the connection. The engine answered the start with an error, or the helper answered nothing, or it answered a line that is not `OK` or `ERR`. For example, the sandbox is at its limit of processes. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
@@ -2198,6 +2198,9 @@ The CLI and the SDKs speak HTTP/1.1.
 - No run carried a terminal session or a port bridge through a control service to the API service of a Kubernetes cluster yet.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The client then reads the end after TCP keep-alive finds it. A probe on Linux lost no reset.
 - A device on the way can end a connection with an ordinary end, and not with a reset. The client of a bridge then reads an ordinary end.
-- The command `start` of the helper and the sentences of a program that did not start come from the code and its unit tests.
-  `journey.sh` 6a and `process.sh` 12a hold a part of them on Docker with gVisor and in the process isolation mode. Nobody read them on Podman or on Kubernetes.
-- The code `not_started` at the limit of processes is a part of `process.sh` 12a. On Docker, only the unit tests hold the first frame of a stream.
+- Live runs read the command `start` of the helper and each sentence of a program that did not start.
+  They ran on Docker with gVisor, on Docker with runc, on Podman on macOS and in the process isolation mode.
+  They read the sentences through the API, the CLI, the Python SDK and the tools. `journey.sh` 6a and `process.sh` 12a hold a part of them. Nobody read them on Kubernetes.
+- A live run at the limit of processes on runc gave `not_started` to a command with a stream, to the file calls and to `boxfork exec`.
+  A terminal session there got the words and the status of the engine: 128 with the words of runc, or 2 with the trace of the Go runtime of the helper.
+  Under gVisor, a sandbox at its limit of processes ends. Each call then gets the error of the engine for a container that does not run.
