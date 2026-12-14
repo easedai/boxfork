@@ -69,12 +69,13 @@ func TestTheMarkStaysWithItsDataFolder(t *testing.T) {
 		t.Fatalf("a move of the folder: %q (copy of %q), want %q", got, copied, first)
 	}
 
-	b, err := os.ReadFile(moved)
+	// A copy of the folder copies the file of the mark.
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(moved), markFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	copyOf := filepath.Join(root, "copy", "state.json")
-	writeFile(t, copyOf, string(b))
+	writeFile(t, filepath.Join(filepath.Dir(copyOf), markFile), string(b))
 	second, copied := mustMark(t, copyOf)
 	if second == first || copied != first {
 		t.Fatalf("a copy of the folder has the mark %q, a copy of %q; the original has %q", second, copied, first)
@@ -160,10 +161,16 @@ func start(t *testing.T, e *env, spec engine.CreateSpec) string {
 func TestARefusalNamesTheContainerLeftAloneThatHoldsItsObject(t *testing.T) {
 	ctx := context.Background()
 	old := map[string]string{LabelManaged: "true", LabelID: "sbx_old", LabelGPUs: ""}
+	// The refusal goes to a client of this daemon: it says that a container
+	// of another daemon holds the object, and names nothing of it, as its id
+	// or its name; the log of the start names it for the administrator.
 	says := func(t *testing.T, err error, id string) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), shortID(id)) || !strings.Contains(err.Error(), "docker rm -f "+shortID(id)) || !strings.Contains(err.Error(), "does not remove") {
-			t.Fatalf("the refusal does not name the container %s and how to remove it: %v", shortID(id), err)
+		if err == nil || !strings.Contains(err.Error(), "a container of another daemon") || !strings.Contains(err.Error(), "does not remove") {
+			t.Fatalf("the refusal does not say that a container of another daemon holds it: %v", err)
+		}
+		if strings.Contains(err.Error(), shortID(id)) || strings.Contains(err.Error(), "boxfork-sbx_old") || strings.Contains(err.Error(), "docker rm") {
+			t.Fatalf("the refusal names the container %s of another daemon: %v", shortID(id), err)
 		}
 	}
 

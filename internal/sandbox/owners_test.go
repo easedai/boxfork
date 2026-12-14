@@ -212,7 +212,7 @@ func TestAnUpgradeTakesOverTheVolumesThatItsStateNames(t *testing.T) {
 	if v, err := m.engineVolume(ctx, "spare"); err != nil || v.Name != onEngine(m, "spare") {
 		t.Fatalf("the volume spare of the daemon: %+v, %v", v, err)
 	}
-	for _, word := range []string{"has a volume of that name already", "not a volume of boxfork", "boxfork-vol-nosuch"} {
+	for _, word := range []string{"has a volume of that name already", "no volume of boxfork of that name", "boxfork-vol-nosuch", "boxfork-vol-plain"} {
 		if !strings.Contains(logged.String(), word) {
 			t.Errorf("the log does not say %q:\n%s", word, logged)
 		}
@@ -395,18 +395,28 @@ func TestACopyOfADataFolderLeavesTheVolumesOfTheOriginal(t *testing.T) {
 			t.Fatalf("the copy mounts %s of the original: %v", name, err)
 		}
 	}
-	if got := len(e.eng.VolumeNames()); got != 2 {
+	if got := slices.DeleteFunc(e.eng.VolumeNames(), func(n string) bool { return strings.HasPrefix(n, claimPrefix) }); len(got) != 2 {
 		t.Fatalf("volumes on the engine after the deletes of the copy: %v", e.eng.VolumeNames())
 	}
 	log := logged.String()
 	data := onEngine(orig, "data")
-	if !strings.Contains(log, "volume="+data) || !strings.Contains(log, "its_mark="+orig.Mark()) || !strings.Contains(log, `take_over="--adopt-volume `+data+`"`) {
+	if !strings.Contains(log, "volume="+data) || !strings.Contains(log, "its_mark="+orig.Mark()) || !strings.Contains(log, `take_over="--adopt-volume `+data+`:gone"`) {
 		t.Fatalf("the log of the copy does not say how to take over the volume of the original:\n%s", log)
+	}
+	// Without :gone the copy does not take a volume of a daemon that can
+	// still run.
+	cp, logged = beside(t, e, func(c *Config) { c.StatePath = copyOf; c.DefaultVolumes = nil; c.AdoptVolumes = []string{data} })
+	if got := volumes(t, cp); len(got) != 0 || !strings.Contains(logged.String(), "belongs to another daemon") {
+		t.Fatalf("the copy took the volume of the original without :gone: %+v\n%s", got, logged)
 	}
 
 	// A restore: the original is gone for good, and the copy takes over
 	// its volume.
-	cp, _ = beside(t, e, func(c *Config) { c.StatePath = copyOf; c.DefaultVolumes = nil; c.AdoptVolumes = []string{data} })
+	cp, _ = beside(t, e, func(c *Config) {
+		c.StatePath = copyOf
+		c.DefaultVolumes = nil
+		c.AdoptVolumes = []string{data + ":gone"}
+	})
 	sb := mustCreate(t, cp, CreateRequest{Volumes: []Mount{{Name: "data", Path: "/data"}}})
 	if got := mountsOf(t, e, sb.ID); len(got) != 1 || got[0].Volume != data {
 		t.Fatalf("the copy mounts %+v", got)

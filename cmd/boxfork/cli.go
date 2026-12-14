@@ -157,15 +157,19 @@ func (m *mountFlag) Set(v string) error {
 	return nil
 }
 
-// adoptFlag collects the engine's names of the volumes of --adopt-volume.
-type adoptFlag []string
+// volumesFlag collects the volumes of --adopt-volume or --release-volume,
+// each checked by check.
+type volumesFlag struct {
+	names []string
+	check func(string) error
+}
 
-func (a *adoptFlag) String() string { return strings.Join(*a, ",") }
-func (a *adoptFlag) Set(v string) error {
-	if err := sandbox.CheckAdoptVolume(v); err != nil {
+func (a *volumesFlag) String() string { return strings.Join(a.names, ",") }
+func (a *volumesFlag) Set(v string) error {
+	if err := a.check(v); err != nil {
 		return err
 	}
-	*a = append(*a, v)
+	a.names = append(a.names, v)
 	return nil
 }
 

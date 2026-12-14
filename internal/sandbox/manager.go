@@ -383,10 +383,16 @@ type Config struct {
 	// startup where they do not exist.
 	DefaultVolumes []Mount
 	// AdoptVolumes are volumes of boxfork without the mark of this daemon,
-	// by the engine's name, that the daemon takes over at its start: of an
-	// earlier build, or of the original of a copied data folder. The state
-	// file keeps each one that it took over. See adoptVolumes.
-	AdoptVolumes []string
+	// by the engine's name, that the daemon takes over at its start with a
+	// claim on the engine: of an earlier build, or of a daemon that is gone
+	// for good, which ":gone" after the name says. ReleaseVolumes are the
+	// names of volumes that it took over and gives back. AdoptAtUpgrade is
+	// AdoptAll or AdoptProven: what the first start after an upgrade takes
+	// over where nothing shows a second daemon; empty is AdoptAll. See
+	// adoptVolumes.
+	AdoptVolumes   []string
+	ReleaseVolumes []string
+	AdoptAtUpgrade string
 	// DNS are the name servers every sandbox with a network is given. Left
 	// empty, a sandbox keeps the ones the engine gave it, except under
 	// gVisor, where the engine's own resolver cannot be reached and the
@@ -640,9 +646,12 @@ type Manager struct {
 	// volMu is held while a volume is created or deleted.
 	volMu sync.Mutex
 	// adopted are the volumes without this daemon's mark that it owns, by
-	// name, with the engine's name of each; see adoptVolumes. It is changed
-	// under m.mu, and the state file keeps it.
+	// name, with the engine's name of each: those with a claim of this
+	// daemon on the engine (claimVolume). New reads them from the claims,
+	// and they change under m.mu.
 	adopted map[string]string
+	// loaded is set once New has loaded the records; save refuses before.
+	loaded bool
 	// volPending counts, by volume, the sandboxes being made that will mount
 	// it, and volDeleting marks volumes being deleted. Between them no
 	// volume is deleted from under a sandbox that is starting.
@@ -711,26 +720,31 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	// The mark is settled before the first container, by Mark, where the
-	// daemon starts; here it is again for a caller that did not. The save
-	// below keeps it.
-	copied, _, err := settleMark(&state, cfg.StatePath)
+	// daemon starts; here it is again for a caller that did not. Nothing
+	// writes the state file before the records are loaded (save).
+	md, copied, err := settleMark(cfg.StatePath)
 	if err != nil {
 		return nil, err
 	}
 	if copied != "" {
-		cfg.Log.Warn(CopiedWarning, "mark", state.Daemon, "mark_of_the_original", copied)
+		cfg.Log.Warn(CopiedWarning, "mark", md.Daemon, "mark_of_the_original", copied)
 	}
-	m.daemon, m.folder, m.copiedFrom = state.Daemon, state.Folder, state.CopiedFrom
-	m.adopted = maps.Clone(state.Adopted)
-	if m.adopted == nil {
-		m.adopted = map[string]string{}
-	}
+	m.daemon, m.folder, m.copiedFrom = md.Daemon, md.Folder, md.CopiedFrom
+	m.adopted = map[string]string{}
+	// The records of a copy of a data folder are those of the original,
+	// until the copy saves its own; they prove nothing of the copy.
+	isCopy := md.CopiedFrom != "" && state.Daemon == md.CopiedFrom
+	// complete says that the records hold each sandbox of this mark: they
+	// were written under it, or no state file was ever written under it. A
+	// state file that is gone, or one of an earlier build or of another
+	// time, has no record of a sandbox that the daemon made with its mark
+	// since, and the start leaves such a container.
+	complete := state.Daemon == m.daemon || !md.Saved
 	saved := state.Sandboxes
 	// The volumes come before the records: the volumes that a record of an
 	// earlier build mounts are the daemon's own, also when the start drops
-	// the record. The records of a copy of a data folder are those of the
-	// original, and prove nothing of the copy.
-	if err := m.adoptVolumes(ctx, state.Version == 1 && state.CopiedFrom == "", state); err != nil {
+	// the record.
+	if err := m.adoptVolumes(ctx, state.Version == 1 && !isCopy, state); err != nil {
 		return nil, err
 	}
 	if err := m.ensureDefaultVolumes(ctx); err != nil {
@@ -874,7 +888,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		}
 	}
 	for id, c := range live {
-		if c.Labels[LabelDaemon] != m.daemon && !owned[id] {
+		if (c.Labels[LabelDaemon] != m.daemon || !complete) && !owned[id] {
 			m.leave(id, c)
 			continue
 		}
@@ -910,8 +924,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			orphanSessions = append(orphanSessions, id)
 		}
 	}
+	m.loaded = true
 	if err := m.save(); err != nil {
 		return nil, err
+	}
+	if err := markSaved(cfg.StatePath, md); err != nil {
+		cfg.Log.Error("could not note in the mark file that the state file has the mark", "error", err)
 	}
 	for _, id := range orphanSessions {
 		cfg.Log.Info("ending what the sessions of the daemon before left in a sandbox", "sandbox", id)
@@ -1483,8 +1501,11 @@ func (m *Manager) Mark() string { return m.daemon }
 func (m *Manager) leave(id string, c engine.Container) {
 	s := stranger{name: c.Name, mark: c.Labels[LabelDaemon], image: c.Image, volumes: c.Volumes}
 	what := "leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it"
-	if s.mark != "" && s.mark == m.copiedFrom {
+	switch {
+	case s.mark != "" && s.mark == m.copiedFrom:
 		what = "leaving a container with the mark of the data folder that this one is a copy of; the daemon of that folder owns it"
+	case s.mark == m.daemon:
+		what = "leaving a container with the mark of this daemon that its state file has no record of: the state file is gone, or older than the mark. Remove it by hand if nobody needs its files"
 	}
 	m.cfg.Log.Warn(what, "container", id, "name", c.Name, "its_mark", readMark(s.mark), "mark", m.daemon)
 	if uuids := c.Labels[LabelGPUs]; uuids != "" && m.cfg.GPUs != nil {
@@ -1506,41 +1527,20 @@ func readMark(mark string) string {
 	return mark
 }
 
-// heldBy names the containers that this daemon left alone at its start and
-// that hold what a call waits for, and says how a person removes them. It
-// is "" when none does.
+// heldBy says that a container that this daemon left alone at its start
+// holds what a call waits for, or "" when none does. The answer goes to a
+// client, so it names no container: a client of this daemon does not learn
+// the ids, the names or the marks of the containers of another daemon. The
+// log of the start names each one (leave), for the administrator.
 func (m *Manager) heldBy(holds func(stranger) bool) string {
 	m.mu.Lock()
-	var ids, which []string
-	for id, s := range m.strangers {
+	defer m.mu.Unlock()
+	for _, s := range m.strangers {
 		if holds(s) {
-			ids = append(ids, id)
+			return "it is held by a container of another daemon, or of a build or a state file before this one. This daemon does not remove that container; the log of its start names it"
 		}
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		s := m.strangers[id]
-		mark := "the mark of another daemon, " + s.mark
-		switch {
-		case s.mark == "":
-			mark = "no mark of a daemon: 0.4.1 or earlier made it"
-		case s.mark == m.copiedFrom:
-			mark = "the mark of the data folder that this one is a copy of, " + s.mark
-		}
-		which = append(which, fmt.Sprintf("%s (%s, %s)", shortID(id), s.name, mark))
-	}
-	m.mu.Unlock()
-	if len(ids) == 0 {
-		return ""
-	}
-	short := make([]string, len(ids))
-	for i, id := range ids {
-		short[i] = shortID(id)
-	}
-	them := plural(len(ids), "it", "them")
-	return fmt.Sprintf("%s %s. This daemon did not make %s and does not remove %s. If no other daemon uses %s, remove %s by hand: docker rm -f %s",
-		plural(len(ids), "it is held by the container", "it is held by the containers"), strings.Join(which, ", "),
-		them, them, them, them, strings.Join(short, " "))
+	return ""
 }
 
 // shortID is the start of a container id, as docker ps prints it.

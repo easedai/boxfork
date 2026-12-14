@@ -115,6 +115,10 @@ func isLoopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// processLock is the lock that a daemon of the process isolation mode
+// holds in the container it runs in.
+const processLock = "/run/boxfork-process.lock"
+
 func serve(args []string) error {
 	fl := flag.NewFlagSet("boxfork serve", flag.ContinueOnError)
 	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
@@ -136,8 +140,11 @@ func serve(args []string) error {
 	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
 	fl.Var(&defaultVolumes, "volume", "volume to mount into every new sandbox, as name:/path, or name:/path:ro for read-only, such as models:/models:ro for a model cache all sandboxes share; made if it does not exist; may be repeated")
-	var adoptVolumes adoptFlag
-	fl.Var(&adoptVolumes, "adopt-volume", "a volume of boxfork without the mark of this daemon that this daemon takes over and keeps from then on, by the name that docker volume ls shows, such as boxfork-vol-models: a volume of an earlier build, or one of the original of a copied data directory; the log of the start names each one; may be repeated")
+	adoptVolumes := volumesFlag{check: sandbox.CheckAdoptVolume}
+	fl.Var(&adoptVolumes, "adopt-volume", "a volume of boxfork without the mark of this daemon that this daemon takes over with a claim on the engine and keeps from then on, by the name that docker volume ls shows, such as boxfork-vol-models: a volume of an earlier build, or, with :gone after the name, one of a daemon that is gone for good; the log of the start names each one; may be repeated")
+	releaseVolumes := volumesFlag{check: sandbox.CheckReleaseVolume}
+	fl.Var(&releaseVolumes, "release-volume", "a volume that this daemon took over and gives back, by the name that boxfork volumes lists: the daemon removes its claim and keeps the data; may be repeated")
+	adoptAtUpgrade := fl.String("adopt-volumes", sandbox.AdoptAll, "what the first start after an upgrade from 0.4.1 or earlier takes over where nothing on the engine shows a second daemon: all (each volume of the earlier build) or proven (only the volumes that the state file or --volume names); give proven to each daemon when two daemons share one engine")
 	tlsCert := fl.String("tls-cert", "", "certificate file (PEM, with its chain) to serve the API over HTTPS; needs --tls-key")
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	var dns addrFlag
@@ -173,6 +180,9 @@ func serve(args []string) error {
 	if *gpuCheck != sandbox.GPUCheckAuto && *gpuCheck != sandbox.GPUCheckRequire && *gpuCheck != sandbox.GPUCheckOff {
 		return fmt.Errorf("unknown --gpu-check %q: use auto, require or off", *gpuCheck)
 	}
+	if *adoptAtUpgrade != sandbox.AdoptAll && *adoptAtUpgrade != sandbox.AdoptProven {
+		return fmt.Errorf("unknown --adopt-volumes %q: use all or proven", *adoptAtUpgrade)
+	}
 	if *blockMetadata != metaAuto && *blockMetadata != metaRequire && *blockMetadata != metaOff {
 		return fmt.Errorf("unknown --block-metadata %q: use auto, require or off", *blockMetadata)
 	}
@@ -206,6 +216,28 @@ func serve(args []string) error {
 	)
 	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
 		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
+	}
+	// One daemon for one data directory: a second one has the same mark, and
+	// each would remove the sandboxes of the other. The lock goes with the
+	// process; the file is kept open until serve returns, as a file that
+	// nothing refers to is closed, and its lock let go, by the runtime.
+	folderLock, err := sandbox.LockFolder(filepath.Join(*dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+	defer folderLock.Close()
+	// One daemon of the process isolation mode for one container: the
+	// daemons give their sandboxes Linux users from one range, and a sandbox
+	// of the second would be the owner of the files of a sandbox of the
+	// first.
+	if iso == sandbox.IsolationProcess {
+		processLocked, err := sandbox.Lock(processLock)
+		if errors.Is(err, sandbox.ErrLocked) {
+			return fmt.Errorf("another daemon of the process isolation mode runs in this container (it holds %s): the daemons of this mode give their sandboxes Linux users from one range, so a sandbox of a second daemon would own the files of the sandboxes of the first. Run one daemon of this mode in each container", processLock)
+		} else if err != nil {
+			return err
+		}
+		defer processLocked.Close()
 	}
 	// The mark of this daemon is on each container it makes, the trial ones
 	// of the checks below too, so that a start removes them if a daemon
@@ -383,7 +415,9 @@ func serve(args []string) error {
 		ConnectionIdle: connIdle,
 		Version:        version,
 		DefaultVolumes: defaultVolumes,
-		AdoptVolumes:   adoptVolumes,
+		AdoptVolumes:   adoptVolumes.names,
+		ReleaseVolumes: releaseVolumes.names,
+		AdoptAtUpgrade: *adoptAtUpgrade,
 		DNS:            dns,
 		HostDNS:        hostDNS,
 		NoLimits:       noLimits,
