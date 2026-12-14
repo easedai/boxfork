@@ -440,12 +440,14 @@ func TestASlowReaderGetsAllThatTheProgramOfATerminalWrote(t *testing.T) {
 		if !paused {
 			if _, err := os.Stat(end); err == nil {
 				// The program ended: the reader takes a pause, as a client on
-				// a slow link does.
+				// a slow link does, and then reads on slowly.
 				time.Sleep(2 * time.Second)
 				paused = true
-			} else {
-				time.Sleep(10 * time.Millisecond)
 			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		if paused {
+			time.Sleep(40 * time.Millisecond)
 		}
 		typ, p, err := ReadFrame(d.out)
 		if err != nil {
