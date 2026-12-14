@@ -231,7 +231,16 @@ These changes of this release change what a script or a client gets. Each item g
   A write into a directory of a sandbox that refuses it names that directory, and not `.boxfork-write-*`.
 - `boxfork run --no-network` works on a first run. Before, the setup had no network either, so npm and pip failed.
   Now a setup that is not in the cache runs with a network, in a sandbox of its own. The command removes that sandbox and starts the program without a network, in a new sandbox from the snapshot of the setup. It writes one line about it.
-- A wrong API key is told that it is not the key of this daemon, and where the key is. A request with no key keeps the old message. The status stays 401 `unauthorized`.
+- A wrong API key is told where that server keeps its key. A daemon and the control service name the file `api-key` in their data directory.
+  The API service on Kubernetes names its Secret, the key in it, and the `kubectl` command that prints it. The chart gives these in the new flags `--api-key-secret` and `--api-key-secret-key`.
+  A request with no key keeps the old message. The status stays 401 `unauthorized`.
+- `tools/list` of `boxfork mcp` waits a maximum of 2 seconds for the daemon, and it does not wait for a restart of the daemon. Without the answer, it gives the tools of its own program.
+  `ping` does not wait for it. Before, a daemon that took the connection and did not answer stopped `tools/list`, `ping` and the end of the input with no end.
+- `boxfork cp <sandbox>:<file> <dir>/` makes no directory for a path that holds `..`, and then makes nothing. Before, after a link, it made the directory beside the target of the link and wrote the file in a different place.
+- `boxfork cp` names a file, or a link to nothing, that is in the way of the directory. A write that fails names the destination, not the temporary file.
+- A signal while `boxfork run` removes the sandbox of the setup lets the removal finish. A 404 to the removal of a sandbox of a run means that the sandbox is removed.
+- The TypeScript SDK throws `DaemonUnreachable` when the connection ends in the middle of an answer. The message says that the connection was lost before the answer came.
+  Before, `files.upload` under Bun waited with no end, and other calls gave an error of the runtime, for example `TypeError: terminated` under Node.
 - Two flags that cannot go together, such as `--tty --no-tty`, give the status 2 of a wrong command line, and not 1.
 - `boxfork run --out` without `--rm` no longer says that `--rm` did not remove the sandbox.
 - The OpenAPI file gives 403 `not_permitted` on each route that can give it, and 429 with `Retry-After` on the routes of terminals and ports.
@@ -350,6 +359,8 @@ These changes of this release change what a script or a client gets. Each item g
   The installer now waits only while a different program holds the package lists. The script of Docker also reads only the needed sources in that case.
 
 ### Security
+
+- The daemon, the API service and the control service log refused API keys. They write at most one line a minute, with the count and the address of the last one. The line holds no part of a key.
 
 - The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
   Before, a person who controlled the API service was able to run a program in the pod of the operator.
