@@ -2446,6 +2446,12 @@ Each case ran 20 times or more on each engine after the change:
   A program in raw mode got no byte in 20 runs, and it was ended. A third review then found the defects of the next table in that end of the input.
 - `Ctrl-Z` left the process that `SIGSTOP` held stopped in 20 of 20 runs, on Docker with gVisor and on Kubernetes. Before, it ran on in 7 of 7 runs.
 
+| Case, under runsc on the path of Kubernetes | Linux | Build after the second review | Now |
+|---|---|---|---|
+| A paste of 300 KB is on its way to `dash`, which ignores `SIGHUP` and runs `sleep 30`. Its last line has no Enter. | Nothing of the paste runs | The last line ran in 1 of 2 runs, and the helper waited 20 seconds | Nothing ran in 20 of 20 runs. The helper ended within 2.1 seconds. |
+| A nested shell under `python3`, with a job in the foreground, and the client goes away | The nested shell ends | The nested shell ran on | Nothing was left in 20 of 20 runs, for `bash -i` and for `dash -i` |
+| Two `Ctrl-Z` within 2 ms at a program | The program runs on | Under gVisor, it stayed stopped in 5 of 30 runs | A test of the decision of the helper holds it |
+
 **Reason.**
 
 - **The rules of Linux are what a person knows.** A person who used `ssh` knows that `nohup`, `setsid`, `tmux` and `disown` keep a program, and that a closed window ends the rest.
