@@ -45,6 +45,8 @@ On the test machine, a command after the first in a sandbox then took a median o
 | [internal/guest/bridge.go](../../internal/guest/bridge.go) | `runBridge` (`bridge`), `resetUnderTheEnd`, `dialLoopback`, `BridgeOK`, `BridgeErr`. |
 | [internal/guest/proto.go](../../internal/guest/proto.go) | Frame types, `WriteFrame`, `ReadFrame`, `WriteMux`, `ReadMux`, the JSON types, `Path`. |
 | [internal/guest/run.go](../../internal/guest/run.go) | `start`, `command.wait`, `command.lose`, `runCmd` (`run`), `runServe` (`serve`), `ParseSignal`. |
+| [internal/guest/start.go](../../internal/guest/start.go) | `runStart` (`start`), `StartArgv`. |
+| [internal/guest/look.go](../../internal/guest/look.go) | `Look`, `Why`, `NotStarted`: why a program did not start, and the sentence and the status of a shell for it. |
 | [internal/guest/fs.go](../../internal/guest/fs.go) | `runFS`, `fsRead`, `fsWrite`, `EncodeFSSpec`. |
 | [internal/guest/procs.go](../../internal/guest/procs.go) | `runProcs`, `countProcs`. |
 | [internal/guest/gpus.go](../../internal/guest/gpus.go) | `runGPUs`, `visibleGPUs`, `deviceFiles`. |
@@ -126,6 +128,7 @@ With a mode that it does not know, it writes `guest: unknown command "<mode>"` a
 | `dial` | A port, or `host:port` | Bytes for the TCP connection | One line, `OK` or `ERR <reason>`, then bytes from the TCP connection | None in this tree |
 | `bridge` | A port, from 1 to 65535 | Bytes for the connection to that port | One line, `OK` or `ERR <reason>`, then bytes from that connection | `Manager.Bridge` |
 | `session` | none | One frame `FrameSpec` with a JSON `SessionSpec`: argv, environment, folder, size of a terminal. Then plain frames | The line `BOXFORK-SESSION-READY`, the line `BOXFORK-SESSION-START`, then plain frames | `ExecTTY` and `ExecPipes` of the Kubernetes engine, [session.go](../../operator/internal/kubeengine/session.go) |
+| `start` | `--cwd <directory>`, which is optional, then `--`, the program and its arguments | Nothing: it becomes the program | Nothing: it becomes the program. If the program cannot start, `boxfork:` and one sentence on the error output | `ExecTTY` and `ExecPipes` of the Docker engine, through `ExecSpec.Start`, for the session of a sandbox whose `record.Helper` is 10 or more |
 | `hangup` | none, or the mark of a session | The mark as one line, when the arguments have none | One line, `OK <number>` or `ERR <reason>` | `Manager.HangUp` |
 | `procs` | none | The directory `/proc` | One line: a number | `Manager.suspend` |
 | `gpus` | none | The output of `nvidia-smi`, or the directory `/dev` | One line | `Manager.checkGPUs` |
@@ -200,13 +203,36 @@ When the process of an exec ends, the API server drops what the exec still carri
 Thus the helper keeps the exec until the engine has each byte before `FrameExit`.
 An input that ends without its frame is an engine that went away. The helper then closes the input of the program, as at the end of the input of an exec.
 
-A program that is not there ends the session with status 127, as a shell does, and says why on `FrameStderr`.
-A folder that is not there ends it with status 126.
+A program that cannot start ends the session with the status of a shell: 127 for a program that is not there, and 126 for each other cause.
+The helper writes `boxfork:` and one sentence about the cause in `FrameStderr`, and `FrameExit` carries the same sentence.
+[The status of a program that did not start](../reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
 
 Three errors end the command with status 2 before the second line.
 They are a frame that is not a spec, a terminal without a size, and an input that ends before the spec.
 A program of the spec that is the helper itself, `/.boxfork/guest`, runs from the file of the helper that runs, whatever `PATH` holds. A port bridge is such a program.
 Decision 36 in [decisions.md](../decisions.md) gives the reasons.
+
+### `start`
+
+`runStart` in [start.go](../../internal/guest/start.go) starts the program of a terminal session on Docker and on Podman.
+The engine runs `/.boxfork/guest start [--cwd <directory>] -- <program> [argument...]` in the place of the program.
+`StartArgv` makes that command line, and `Manager.Shell` puts it in `ExecSpec.Start`.
+
+1. The command enters the directory of `--cwd`.
+2. It finds the program as `execvp` does. A name with a `/` is a path. For a name without one, it tries each directory of `PATH` in turn.
+3. It replaces itself with the program (`execve`).
+
+The program thus has the process, the process ID, the terminal and the signals that the engine gave the helper.
+The command writes no frame, and the daemon reads nothing of it: the output and the status are those of the program.
+
+If the program cannot start, the command looks for the cause with `Look`.
+It writes `boxfork:` and one sentence on its error output.
+It ends with 127 for a program that is not there, or 126 for each other cause.
+A command line that is not of this form gives a usage line and the status 2, and starts nothing.
+
+The daemon puts the command in `ExecSpec.Start` only for a sandbox whose helper has it: `startsThroughHelper` in [notstarted.go](../../internal/sandbox/notstarted.go) reads `record.Helper`.
+A sandbox that an earlier build started has no `record.Helper`, so the engine starts its program itself.
+The Kubernetes engine and the process engine do not use `ExecSpec.Start`: the mode `session` and the launcher start the program there.
 
 ### `hangup`
 
@@ -251,25 +277,28 @@ The header has 5 bytes.
 | 1 to 4 | The length of the payload in bytes |
 | 5 and up | The payload |
 
-### The first check of a stream
+### The first frame of a stream
 
-Each frame type is less than `0x20`, a control character.
-The answer of `fs` starts with `{`.
-When the engine cannot start the helper, the engine writes its own words in the place of the output of the helper.
-Docker writes `OCI runtime exec failed: ...` and then closes the stream.
-Thus each reader of a stream of the helper examines the first byte before it reads the first frame or the answer:
+The helper writes its first frame before it starts a program: `FrameStarted` or `FrameExit` in `run`, and `FrameHello` in `serve`.
+The first thing of `fs` is its answer line, which starts with `{`.
+So a stream that ends, or that goes wrong, before its first whole frame or answer line is a helper that did not start. No program can make that so.
 
-- `NotFrames` is the check for a stream of frames: `Manager.Exec`, `Manager.Run` and `openKept` use it.
-- `NotAnAnswer` is the check for the answer of `fs`.
+An engine that cannot start the helper writes its own words on the output or the error output of the helper, and ends the stream.
+Docker writes `OCI runtime exec failed: ...`, and Podman writes `Error: crun: ...`.
+In the process isolation mode, a sandbox at its limit of processes can start the helper with no thread for it. The helper then ends before its first frame.
 
-When the first byte cannot start a frame or an answer, and the stream ends in 4 KiB, the reader keeps the words.
-The daemon then gives the error `not_started`: "the sandbox could not start a process", with the words.
-It does not read a length from four letters of the words.
-Text that does not end in 4 KiB stays with the reader, which gives its usual error.
+`First` in [proto.go](../../internal/guest/proto.go) reads the first frame and gives `NoFrame` where the read fails or the type is not one that the helper sends (`FromHelper`).
+`NoFrame` keeps what came in the place of the frame, a maximum of 4 KiB (`maxSaid`), and the error of the read.
+`Process.Next` in [run.go](../../internal/sandbox/run.go) uses `First` for the first frame, and `answer` in [files.go](../../internal/sandbox/files.go) does the same for the answer line.
 
-Sometimes the helper ends before its first frame or its answer, and writes a reason on its error output.
-The daemon then gives the same error, with the first line of that reason.
-In the process isolation mode, a sandbox at its limit of processes starts the helper, but the helper gets no thread.
+The daemon then gives the error `not_started`, with the words of the engine or of the helper:
+
+1. What came in the place of the frame.
+2. Else the first line of the error output of the exec.
+3. Else the error of the read, when the stream did not just end.
+
+`helperNotStarted` in [notstarted.go](../../internal/sandbox/notstarted.go) makes the message. Words about processes or memory give the message about the limit of processes.
+A stream that ends after its first frame is not this case: the daemon says that the connection was lost.
 
 ### Multiplexed frames
 
@@ -351,10 +380,11 @@ If it gets a spec with none of them, it sends `FrameExit` with exit code 127.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `exit_code` | number | The exit status. For a command that a signal killed: 128 plus the signal number. 127: the command did not start. |
+| `exit_code` | number | The exit status. For a command that a signal killed: 128 plus the signal number. For a program that did not start: 127 or 126, as a shell gives. 127 also for a failure of the helper before the program, for example a bad spec. |
 | `signal` | text | The name of the signal that killed the command, for example `SIGKILL`. |
 | `timed_out` | true or false | True when the timer of `timeout_ms` killed the command. |
-| `error` | text | The reason, when the helper cannot start the command or cannot get its status. |
+| `error` | text | The reason, when the helper cannot start the command or cannot get its status. For a program that did not start, the sentence of `NotStarted`. |
+| `why` | object | The cause that `Look` found, when the program did not start: `missing` (`program` or `directory`), `reason`, `interpreter`, `arch` and `user`. The daemon makes its own sentence from it, with where to get a program in that sandbox, and gives no `why` to a client. A helper before version 10 does not send it. |
 
 `Hello`, the payload of `FrameHello`:
 
@@ -455,7 +485,7 @@ The states of one command in the helper:
 stateDiagram-v2
     [*] --> Started: FrameSpec, the process starts
     [*] --> NotStarted: the process does not start
-    NotStarted --> [*]: FrameExit, exit code 127
+    NotStarted --> [*]: FrameExit, exit code 127 or 126
     Started --> Exited: the process exits
     Started --> Lost: the input ends, or FrameClose
     Lost --> [*]: SIGKILL to the group, no FrameExit
@@ -599,9 +629,13 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"9"`.
-Version 9 examines the directory of a command before it starts the command, and gives `missing` in `FrameExit`.
-A helper of an earlier build gives "fork/exec /bin/bash: no such file or directory" for a directory that is not there.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"10"`.
+Version 10 says why a program did not start where it starts the program (`Look`). It gives `why` in `FrameExit`, and the sentence and the status of a shell in `session` and in the launcher.
+Version 10 also added the command `start`, through which the Docker engine starts the program of a terminal session.
+A helper of an earlier build gives 127 for each command that did not start, with its own words.
+An example is "fork/exec /bin/bash: no such file or directory" for a directory that is not there.
+
+Version 9 added `KILL` to the command `signal`, and the command `ipcrm`.
 Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
 On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
 Version 7 also reads the mark of `hangup` from its input.
@@ -611,9 +645,13 @@ Version 8 also changed the launcher of that mode. It starts its program in the d
 It finds a program name without a slash on the `PATH` of the spec.
 
 The helper reports it in two places: the `version` mode and `FrameHello`.
-The daemon does not compare the value at this time.
+The daemon does not read the value from a helper.
 `Manager.probe` only makes sure that a line comes.
 `openKept` only makes sure that `FrameHello` contains valid JSON.
+
+`Manager.boot` keeps the `Version` of the helper that it puts in a container in `record.Helper`, the key `helper` of the state file.
+A sandbox that an earlier build started has an empty `helper`.
+The daemon uses the command `start` only for a sandbox whose `helper` is 10 or more.
 
 A sandbox keeps the helper file that it got when its container started.
 Thus a new daemon build can meet a helper of an earlier build.
@@ -668,8 +706,9 @@ A change must keep these rules.
 
 | Failure | What the helper does | What the daemon does |
 |---|---|---|
-| The command does not start | `FrameExit`, exit code 127, `error`, and `missing` when the program or the directory is not there | It gives the result to the client. For `missing`, the error is "the program ... is not in the sandbox" with the image, or "the directory ... is not in the sandbox". |
-| The engine cannot start the helper | Nothing: the helper does not run | The first check finds the words of the engine. The client gets `not_started`. |
+| The command does not start | `FrameExit` with 127 or 126, `error`, and `why` when `Look` found the cause | `exitOf` makes the sentence from `why`, with where to get the program, and gives the result to the client. An error never has the exit code 0: the daemon makes it 126. |
+| The program of a session does not start | `boxfork:` and the sentence on the error output, then the status 127 or 126 | It passes the output and the status on as those of the program. |
+| The engine cannot start the helper | Nothing: the helper does not run | The engine gives an error, or the stream ends before its first frame. The client gets `not_started`. |
 | The spec is bad JSON | `FrameExit`, exit code 127, `error` | It gives the result to the client. |
 | The first frame of `run` is not `FrameSpec` | `FrameExit`, exit code 127, `error` | It gives the result to the client. |
 | A `FrameSpec` in `serve` has a number in use | It drops the frame | It does not send such a frame: `cmdConn.run` selects a free number. |
@@ -734,6 +773,9 @@ After a downgrade, a daemon of an earlier build ignores the new frame from a lat
 | [internal/guest/gpus_test.go](../../internal/guest/gpus_test.go) | `gpus` with a script as a stand-in for `nvidia-smi`, and with a directory as a stand-in for `/dev`. |
 | [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go) | `dns` on a file that the test makes. |
 | [internal/guest/own_test.go](../../internal/guest/own_test.go) | `own` with a stand-in for the system. |
+| [internal/guest/start_test.go](../../internal/guest/start_test.go) | `start`: the program has the process and its own output, and each cause of the table of statuses gives its sentence and its status. |
+| [internal/guest/look_test.go](../../internal/guest/look_test.go) | `Look` for each cause. |
+| [internal/sandbox/notstarted_test.go](../../internal/sandbox/notstarted_test.go) | A stream that ends before its first frame, the error of the first read, the sentence of a command, the command `start` for a sandbox of this build and none for one of an earlier build, and the words of the sandbox on each path. |
 | [internal/sandbox/kept_test.go](../../internal/sandbox/kept_test.go) | The daemon side of `serve`: one exec for many commands, the idle close, a helper of an earlier build, a helper that does not answer, the limits on what the helper says. |
 | [internal/sandbox/manager_test.go](../../internal/sandbox/manager_test.go) | `TestAHostileHelperCannotExhaustMemory`, and the commands and file operations through the test engine. |
 | [scripts/proof/conn.sh](../../scripts/proof/conn.sh) | The proof script for the kept connection on a real engine. |
@@ -748,8 +790,8 @@ They do not run the two embedded programs.
 - The check at creation, which runs the `gpus` mode, passed for the GPU sandboxes on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)). The record does not show the answer of the mode.
 - No code of the daemon calls the `dial` mode. Only its unit test runs it.
 - The times on this page come from the test machine. See [performance.md](../performance.md).
-- The first check of a stream ran against the words of Docker 29, with a plain container at its limit of processes. The tests use a stand-in.
-  Other engines can write other words. Words that start with a control character can pass the check.
+- The first frame of a stream comes from the code and its unit tests, which use a stand-in for the words of an engine. On Docker, no proof script fills the limit of processes.
+- The command `start` ran in its unit tests. `journey.sh` 6a holds it on Docker with gVisor. Nobody ran it on Podman.
 
 ## Limits
 
@@ -759,4 +801,4 @@ They do not run the two embedded programs.
 - In `run`, the read loop waits when 1024 blocks of standard input are in the queue. A signal frame then waits also.
 - The signal names are only the nine names in `signals`. Use a number for other signals.
 - When the daemon stops, each connection ends, and the helper kills the commands that run.
-- The daemon does not read `Version`. A change of the protocol that needs it must add that check.
+- The daemon does not read `Version` from a helper. It keeps the version of the helper that it put in a container, in `record.Helper`. A change of the protocol that needs more must add a check.

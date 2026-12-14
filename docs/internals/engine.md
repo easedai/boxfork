@@ -85,7 +85,7 @@ See [helper.md](helper.md).
 | `GPURequest` | GPUs for a container | `Driver` (`nvidia` or `cdi`), `DeviceIDs` |
 | `Mount` | A volume at a path | `Volume` is a volume name, never a host path. `Path`, `ReadOnly` |
 | `File` | A file for `CopyIn` | `Path`, `Mode`, `Data` |
-| `ExecSpec` | An exec to start | `Argv`, `Env`, `User`, `WorkingDir` |
+| `ExecSpec` | An exec to start | `Argv`, `Env`, `User`, `WorkingDir`, and `Start`: the command `start` of the helper for the program of a session. The Docker driver runs `Start` in the place of `Argv`, with no `WorkingDir`. See [helper.md](helper.md#start). |
 | `ExecStream` | The streams of an exec | `Stdin`, `Stdout`, `Stderr`, `Close` |
 | `Container` | The state of a container | `ID`, `Name`, `Labels`, `Running`, `Paused`, `OOMKilled`, `ExitCode`, `Runtime` |
 | `Volume` | A volume | `Name`, `Labels`, `CreatedAt` |

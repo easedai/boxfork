@@ -465,7 +465,7 @@ The writer `guest.MuxWriter` has its own lock, which makes each frame one write.
 | The sandbox goes away while `openKept` waits | The check in step 7 of `keptFor` fails. `keptFor` closes the new connection. |
 | The code in the sandbox kills the helper | The stream ends. Each command in progress gets the "lost" error. The next command opens a new connection. |
 | The code in the sandbox stops the helper (`SIGSTOP`) | The next command fails after 10 seconds. The command after that one opens a new connection. |
-| The helper cannot start a command | The helper sends `FrameExit` with `exit_code` 127 and `error`. The connection stays open. |
+| The helper cannot start a command | The helper sends `FrameExit` with `exit_code` 127 or 126, `error` and `why`. The daemon makes the sentence as for a command on a connection of its own. The connection stays open. |
 | A spec is not valid JSON for the helper | The helper sends `FrameExit` with `exit_code` 127. The connection stays open. |
 
 ## How to change it

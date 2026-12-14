@@ -150,7 +150,7 @@ The helper makes the `guest.Exit` value in `command.wait`.
 | The command ends | Its exit status | empty | false | empty |
 | A signal stops the command | 128 plus the number of the signal | For example `SIGTERM` | false | empty |
 | The timer of `timeout_ms` stops the command | 137 | `SIGKILL` | true | empty |
-| The helper cannot start the command | 127 | empty | false | The reason |
+| The helper cannot start the command | 127 or 126, as a shell gives. See [The status of a program that did not start](../reference/cli.md#the-status-of-a-program-that-did-not-start). | empty | false | The sentence about the cause |
 | The wait for the command fails in a different way | 1 | empty | false | The reason |
 
 After the command ends, the helper reads output for a maximum of 300 ms more (`drainGrace`).
@@ -376,11 +376,12 @@ File operations do not call `cutOff`. When a client kills the sandbox in the mid
 
 | Failure | What the code does |
 |---|---|
-| The engine cannot start the helper | `Exec` or `fsOp` calls `done` and returns the error from `engineErr`. |
+| The engine cannot start the helper | `Exec` or `fsOp` calls `done`. An error answer of the engine to the start (`engine.NotStarted`) becomes `NotStartedError` in `helperErr`, and each other error comes from `engineErr`. |
+| The stream of the helper ends before its first frame or its answer line | `Process.Next` or `answerOf` gives `NotStartedError`, with what the engine or the helper said. The API answers 409 `not_started`, or a stream gets an `error` event with that code. |
 | The engine says that the container does not exist | `engineErr` calls `forget`. The answer is `ErrNotFound`. |
 | The write of the spec frame fails | `Exec` closes the process and returns the error from `Process.lost`. |
 | The helper sends a `started` or an `exit` frame that is not JSON | `Process.Next` returns "bad frame from the sandbox helper". |
-| The helper cannot start the command | The helper sends `FrameExit` with `exit_code` 127 and `error`. The HTTP status is 200. |
+| The helper cannot start the command | The helper sends `FrameExit` with `exit_code` 127 or 126, `error`, and `why`. `exitOf` makes the sentence, with where to get the program, and makes an exit code of 0 with an error 126. The HTTP status is 200. |
 | The helper is gone when `WriteFile` sends a frame | `WriteFile` reads the answer line. If the helper gave a reason, the client gets that reason. |
 | A directory has too many items for one answer line | `answer` returns `too_large`. The client cannot list that directory in one call. |
 | The client stops a download | The close of the `FileReader` closes the stream and ends the use. |
@@ -417,7 +418,8 @@ The test engine runs the helper code in the test process. Thus a command in thes
 | [internal/api/server_test.go](../../internal/api/server_test.go) | `TestExec`, `TestExecStream`, `TestHangingUpStopsTheCommand`, `TestFiles`, `TestATinyTimeoutIsNotNoTimeout` |
 | [internal/api/hangup_test.go](../../internal/api/hangup_test.go) | `TestExecStdinThatIsNotText`, `TestADownloadCarriesTheFilesMode` |
 
-The proof script [scripts/proof/conn.sh](../../scripts/proof/conn.sh) does checks of commands on a real engine: input, exit status, `timed_out`, `truncated` and exit code 127.
+The proof script [scripts/proof/conn.sh](../../scripts/proof/conn.sh) does checks of commands on a real engine: input, exit status, `timed_out` and `truncated`.
+It also checks the exit code 127 of a program that is not there.
 
 ## Not proven
 

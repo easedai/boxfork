@@ -317,6 +317,11 @@ A rollout of the API service is such a stop.
 A helper of an earlier build does not know the command, and says so on its error output.
 The engine then gives `engine.ErrHelperTooOld`, which the API answers with 409 and the code `helper_too_old`.
 
+A program of the spec that cannot start is no refusal: the session opens.
+The helper writes `boxfork:` and one sentence about the cause in `FrameStderr`, and `FrameExit` has 127 or 126, as on a daemon.
+[The status of a program that did not start](../reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
+The engine does not use `ExecSpec.Start`, because the helper starts the program here already.
+
 #### Bytes that wait
 
 client-go ends a WebSocket when no answer to its heartbeat comes in 61 seconds, or when one of its writes waits for 60 seconds.

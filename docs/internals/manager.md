@@ -158,6 +158,7 @@ The column "Saved" tells you if the field is in the state file.
 | `Disk` | yes, `disk` | The temporary snapshot that holds the files of a suspended sandbox. After a wake, the container is built on it. |
 | `Want` | yes, `gpu_request` | The GPU request of the create. A wake uses it to get the same type of GPU. |
 | `Layers` | yes, `layers` | The number of image layers below the container. See `MaxLayers` in [suspend.md](suspend.md). |
+| `Helper` | yes, `helper` | The `Version` of the helper that `boot` put in the container. It is empty for a sandbox that an earlier build started. A terminal session starts through the command `start` of the helper only when it is 10 or more. See [helper.md](helper.md#start). |
 | `dying` | no | True while the daemon removes the container. |
 | `opMu` | no | A lock for one sandbox. See [Locks](#locks). |
 | `draining` | no | True for a waiting sandbox that its pool does not keep. |
