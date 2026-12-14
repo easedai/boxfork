@@ -84,3 +84,26 @@ func TestTheCloseOfATerminalHangsItsProgramUp(t *testing.T) {
 		t.Fatalf("the program ended with %d, %v; want 3, the status its handler of SIGHUP gives", code, err)
 	}
 }
+
+// The output ends with the program also while a job that it left in the
+// background writes all the time: what the terminal held at the end comes,
+// and then the output ends within ttyBound. Such a job kept the client of a
+// shell that exited waiting for as long as it wrote.
+func TestATerminalSessionEndsWithItsProgramWhileAJobWritesOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_ttywriter")
+	startSandbox(t, e, id)
+	stream, err := e.ExecTTY(ctx, id, engine.ExecSpec{Argv: []string{"/bin/sh", "-c",
+		`(trap "" HUP; : >up; while :; do echo x; sleep 0.1; done) & while [ ! -e up ]; do sleep 0.05; done; echo last; exit 4`}}, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if out := readAll(t, stream.Stdout, ttyDrain+ttyBound+3*time.Second); !strings.Contains(out, "last") {
+		t.Fatalf("the terminal showed %q, without the last line of the program", out)
+	}
+	if code, err := stream.Wait(ctx); err != nil || code != 4 {
+		t.Fatalf("the program ended with %d, %v; want 4", code, err)
+	}
+}
