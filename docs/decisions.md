@@ -52,6 +52,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 42 | HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart | Accepted on 14 December 2026 |
 | 43 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
 | 44 | No client stops the wait for a command, and the stream of a silent command gets an empty line each 15 seconds | Accepted on 14 December 2026 |
+| 48 | `run --no-network`: the setup has a network, and the program has none | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2320,3 +2321,30 @@ A command without a stream gets its whole answer at its end, so the daemon sends
 - A field of the body in place of the header. Not selected: a daemon of 0.4.1 refuses the request.
 
 Source: `exec`, `DefaultStreamBeat` and `BeatHeader` in [internal/api/server.go](../internal/api/server.go). `untimed`, `untimedFetch` and `open` in [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts). `lost_message` and `api_error` in [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py). `lost` and `request` in [internal/client/client.go](../internal/client/client.go).
+
+## 48. `run --no-network`: the setup has a network, and the program has none
+
+**Context.** `boxfork run --no-network <recipe>` ran the setup of the recipe in the sandbox of the program, without a network.
+On a first run the setup was not in the cache. Thus `npm` and `pip` failed (`EAI_AGAIN`), and the message told the person to correct the setup line of the recipe.
+The run worked only after a run with a network had put the setup in the cache.
+
+**Decision.**
+
+- `--no-network` is for the program, not for the setup.
+- A setup that is not in the cache runs first, in a sandbox of its own with a network. The command keeps the snapshot of the setup and removes that sandbox.
+- The program then starts in a new sandbox from that snapshot, without a network. The command writes `the setup ran with a network; your program runs with none`.
+- A setup that is in the cache does not run again, and the run has no network from its start.
+- To fill the cache first, run the recipe one time with a network. The next run with `--no-network` starts from the cache.
+
+**Why.** A snapshot keeps files only (decision 7), and each engine sets the network of a sandbox when it makes the sandbox.
+So a new sandbox from the snapshot has no network on each engine, and nothing that the setup started continues in it.
+The cache was always a snapshot of the setup, so the run with a network and the run without one start from the same files.
+
+**Cost.**
+
+- A first run makes two sandboxes, one after the other.
+- In the process isolation mode the sandboxes share abstract Unix sockets ([security.md](security.md#what-this-mode-does-not-protect)), so "no network" there does not close each channel.
+  In that mode a process of the setup that a chain of forks keeps alive can live past the removal of its sandbox.
+  It lives until the daemon kills each process of the user of that sandbox.
+- The setup has the network. A setup line that you do not trust gets the network for the time of the setup.
+

@@ -572,6 +572,8 @@ These rules keep the run inside the rights that a sandbox of the mode has:
 
   Each client with the API key can list it and remove it.
   Such a client can also make a snapshot with the mark of a run, and the next run of that line starts from it.
+- **`--no-network` keeps the abstract Unix sockets.** The program of the run has no network, but the mode does not scope abstract Unix sockets.
+  Such a socket is a channel to the programs of the other sandboxes. See the list below.
 - **The command says the limit of the mode.** Its first line says that the sandbox shares the kernel of the container.
   A run on a daemon of another mode does not write that line.
 
@@ -1093,7 +1095,12 @@ The boundaries above apply to the sandbox of a run as they apply to each other s
   The value exists in the memory of the daemon while the session runs, and in the environment of the program.
 - **The network is on by default.** An agent calls its model over the network.
   The sandbox can also reach each address that the machine can reach, and [Boundary 4](#boundary-4-the-network) gives the rules.
-  `--no-network` takes the network away, and an agent that calls a model then cannot work.
+  `--no-network` takes the network away from the program, and an agent that calls a model then cannot work.
+
+  The setup of a recipe that is not in the cache runs before the program, with a network, in a sandbox of its own.
+  The command removes that sandbox and starts the program from the snapshot of the setup, in a new sandbox without a network.
+  On a container engine, a program of the setup that stays in the background goes with the sandbox of the setup.
+  [Decision 48](decisions.md#48-run---no-network-the-setup-has-a-network-and-the-program-has-none) gives the rule, and what the process isolation mode does not keep apart.
 - **The copy of the project is a copy.** The command copies the files to `/work` of the sandbox.
   The agent changes the copy, and nothing of the directory of the person changes.
   Nothing goes back until `--out` copies `/work` to a directory of the machine.

@@ -174,7 +174,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it, or the daemon cannot reset it. The message tells you what to change. A sandbox of another isolation than the daemon has now is an example. | Yes. The sandbox stays as it was: suspended with its files, or in its container. | Do what the message says, for example make the volume again, or start the daemon with the isolation of the sandbox. Or kill the sandbox. |
 | `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
-| `not_started` | 409 | The sandbox could not start the program or the helper: the program is not in the sandbox, the directory is not in the sandbox, or the engine could not start a process. The message tells you which. | Yes. Nothing of the program started. | Install the program, make the directory, or end processes of the sandbox. |
+| `not_started` | 409 | The sandbox could not start the program or the helper. The message tells you the cause: the program or the directory is not there, the directory is a file, the program cannot be executed, its interpreter is not there, it is for another CPU, or the engine could not start a process. The body also has `exit_code`: 127 for a program that is not there, 126 for another cause. Words of the engine or of the sandbox in the message are in quotation marks, after `The engine or the sandbox said:`. | Yes. Nothing of the program started. | Install the program, make the directory, or end processes of the sandbox. |
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
@@ -636,7 +636,7 @@ The daemon waits until the command ends. Then it answers with these fields:
 | `exit_code` | integer | The exit code of the command. For a command that a signal ended, 128 plus the number of the signal. 127 if the helper cannot start the command. |
 | `signal` | string | The signal that ended the command, for example `SIGKILL`. Absent when no signal ended it. |
 | `timed_out` | boolean | `true` if the time limit ended the command. Absent when `false`. |
-| `error` | string | The reason why the helper cannot start the command. Absent when the command started. A program that is not in the sandbox gives `the program "<name>" is not in the sandbox` and the image. A directory in `cwd` that is not in the sandbox gives `the directory "<path>" is not in the sandbox`. |
+| `error` | string | The reason why the helper cannot start the command. Absent when the command started. A program that is not in the sandbox gives `the program "<name>" is not in the sandbox` and the image. A directory in `cwd` that is not in the sandbox gives `the directory "<path>" is not in the sandbox`. Other causes: the directory is a file, the program is not executable, its interpreter is not there, or it is for another CPU. A sandbox that a build before 0.5.0 made keeps the helper of that build, and its words, until a reset or a wake gives it the helper of this build. |
 | `truncated` | boolean | `true` if an output was longer than the limit. Absent when `false`. |
 
 The daemon keeps the first 4 MiB of `stdout` and the first 4 MiB of `stderr`. It drops the remainder and sets `truncated`.
@@ -1193,6 +1193,8 @@ Connection: Upgrade
 All file routes take a path in the sandbox. Give an absolute path.
 If the sandbox is suspended, the daemon wakes it first. A paused sandbox gives 409 with `sandbox_paused`.
 A trusted sandbox that is suspended on a daemon without `--allow-trusted` gives 403 with `not_permitted`. It stays suspended.
+
+A sandbox whose engine cannot start the helper, for example at its limit of processes, gives 409 with `not_started`.
 
 A file route can give the error codes `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument` and `io_error`.
 See [Errors](#errors) for their status codes.
@@ -2115,7 +2117,9 @@ Thus the `cwd` gives the sandbox no access that it did not have.
 A `cwd` below the folder of the engine starts nothing, except below the folder of the sandbox and its volumes.
 A command of `POST /v1/sandboxes/{id}/exec` keeps to the same rule. A `cwd` that the user of the sandbox cannot enter starts nothing.
 A program that no directory of the `PATH` holds starts nothing as well.
-The session then ends with the status 1, and its error output gives the reason.
+
+The daemon then refuses the session with 409 `not_started`, and the message gives the reason.
+`exit_code` is 127 for a program that is not there, and 126 for another cause.
 The launcher is `lookPath` and `confine` in [../../internal/guest/confine_linux.go](../../internal/guest/confine_linux.go).
 
 `boxfork run` of the CLI works with a daemon of this mode. It copies a project to `work` in the folder of the sandbox.

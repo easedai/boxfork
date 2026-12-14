@@ -344,7 +344,7 @@ An agent can have a login of its own.
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
 | `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
 | `--memory-mb <n>` | The default of the daemon | Memory in MiB. |
-| `--no-network` | off | Run the program without networking. An agent that calls a model then cannot work. A setup that is not in the cache runs first, with networking, in a sandbox of its own. The command then removes that sandbox, and the program starts in a new sandbox from the snapshot of the setup. The command writes one line about it. |
+| `--no-network` | off | Run the program without networking. An agent that calls a model then cannot work. A setup that is not in the cache runs first, with networking, in a sandbox of its own. The command then removes that sandbox, and the program starts in a new sandbox from the snapshot of the setup. The command writes one line about it. In the process isolation mode the sandboxes share abstract Unix sockets. |
 | `--tty` | A terminal when your own standard input is one | Give the program a terminal. |
 | `--no-tty` | | Give the program no terminal. |
 
@@ -554,6 +554,9 @@ On a first run the setup of the recipe is not in the cache. Then the command run
 It removes that sandbox, and starts the program without a network in a new sandbox from the snapshot.
 It writes `boxfork: the setup ran with a network; your program runs with none` and the ID of the sandbox. A later run starts from the snapshot.
 
+In the process isolation mode, "no network" is weaker: the sandboxes share abstract Unix sockets ([security.md](../security.md#what-this-mode-does-not-protect)).
+[Decision 48](../decisions.md#48-run---no-network-the-setup-has-a-network-and-the-program-has-none) gives the rule and the reason.
+
 The exit status of `boxfork run`:
 
 | Result | Exit status | Message on the standard error output |
@@ -572,7 +575,8 @@ The exit status of `boxfork run`:
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
-| The program, or the directory that it starts in, is not in the sandbox, or the sandbox could not start a process | 1 | `boxfork:` and what is not there, then `boxfork: the program never started, so nothing of this run is left here`. The run removes the sandbox. |
+| The program is not in the sandbox | 127 | `boxfork:` and the program, then `boxfork: the program never started, so nothing of this run is left here`. The run removes the sandbox. |
+| The program cannot be executed: no permission to execute, an interpreter that is not there, another CPU, or a directory to start in that is not there or is a file. Also: the sandbox could not start a process | 126 | `boxfork:` and the cause, then the same line. The run removes the sandbox. |
 | The program is not on the `PATH` of a sandbox of the process isolation mode | 1 | `boxfork:`, the program, and what to install in the container |
 
 #### A run in the process isolation mode
@@ -828,7 +832,8 @@ The exit status of `boxfork shell`:
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request | 1 | `boxfork:` and the error |
-| The program, or the directory that it starts in, is not in the sandbox, or the sandbox could not start a process | 1 | `boxfork: the program "make" is not in the sandbox` and the image, `boxfork: the directory ... is not in the sandbox`, or `boxfork: the sandbox could not start ...` and the reason. Nothing goes to the standard output. |
+| The program is not in the sandbox | 127, as a shell and `docker exec` give | `boxfork: the program "make" is not in the sandbox` and the image. Nothing goes to the standard output. |
+| The program cannot be executed: no permission to execute, an interpreter that is not there, another CPU, or a directory to start in that is not there or is a file. Also: the sandbox could not start a process | 126, as a shell and `docker exec` give | `boxfork:` and the cause, for example `boxfork: the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. Nothing goes to the standard output. |
 | A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
 | A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
 | The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |

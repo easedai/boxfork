@@ -138,6 +138,16 @@ These changes are planned for release 0.5.0.
 
 ### Changed
 
+These changes of this release change what a script or a client gets. Each item gives the value before and after.
+
+- A terminal session to a program or a directory that is not in the sandbox, or that the sandbox cannot start, is refused: 409 `not_started`, with `exit_code` 127 or 126 in the body. Before: 101, and the frames carried the words of the runtime and the status of Docker.
+- A file call, a command or a port bridge whose helper the engine cannot start, for example at the limit of processes, gives 409 `not_started`. Before: 500 `internal` with `frame too large`. The SDKs raise `APIError` with the status 409 and the code `not_started`.
+- `boxfork run` removes the sandbox of a program that never started. Before: the run kept the sandbox for 4 hours.
+- `boxfork mcp --gpu` above `--max-gpus` exits with 2. Before: 1.
+- A request that still runs 5 seconds after the start of the stop of the daemon gets 503 `daemon_stopping`. Before: the connection closed with no answer.
+- While the daemon restarts, `boxfork mcp` and the SDKs send a `GET` again for up to 10 seconds, if that daemon answered the client before. Before: no second try.
+  A request that changes something is never sent again.
+
 - The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
   The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
   **Change your scripts:** find the container of a sandbox with `docker ps -a --filter label=boxfork.id=<sandbox ID>`, not by its name.
@@ -207,12 +217,15 @@ These changes are planned for release 0.5.0.
 - A program that a sandbox does not have is one error on each engine and through each client: `the program "make" is not in the sandbox`, with the image.
   A directory in `cwd` that is not there gives `the directory "/src" is not in the sandbox`, and not `fork/exec /bin/bash: no such file or directory`.
   Before, Docker gave a session the words of the runtime (`OCI runtime exec failed: ...`) on the standard output, with the status 127.
-  Now `boxfork shell` and `boxfork run` write the error on the standard error output after `boxfork:`, with the status 1, as `boxfork exec` does.
+  Now `boxfork shell` and `boxfork run` write the error on the standard error output after `boxfork:`, and keep the status of a shell: 127 for a program that is not there, and 126 for one that cannot start.
+
+  The message names the true cause. Examples: a directory that is a file, a program without the permission to execute, or a script whose interpreter is not there.
 
   `boxfork run` removes the sandbox of a program that never started. The API answers such a session with 409 and the new code `not_started`. A command keeps its answer 200 with `error`.
   On Kubernetes the session still opens, and the helper writes the reason in it.
 - Sometimes the engine cannot start the helper of a sandbox, for example at its limit of processes.
-  The client then gets `the sandbox could not start a process`, the reason of the engine, and the code `not_started`.
+  The client then gets `the sandbox could not start a process`, the reason of the engine in quotation marks, and the code `not_started`.
+  Words that come from the side of the sandbox are cut to 200 characters and have no control or format character.
   Before, the daemon read the words of the engine as a frame, and said `frame too large: 1128865906 bytes`.
 - `boxfork cp <sandbox>:<file> <dir>/` makes the directory, as `mkdir -p` does, when it is not there. A copy of one file out of a sandbox names the directory that does not take the file, and not a temporary file `.boxfork-cp-*`.
   A write into a directory of a sandbox that refuses it names that directory, and not `.boxfork-write-*`.
