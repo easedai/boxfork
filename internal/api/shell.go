@@ -64,9 +64,12 @@ const (
 	// terminal reads as the end of an input, once. Its payload is empty.
 	ShellEndInput byte = 4
 	// ShellCut says why a session ended without the exit code of its
-	// program, in words for a person: the sandbox went, or the session was
-	// cut. It goes down only, and it is the last frame; a client of an
-	// earlier build skips it and sees the end of the stream.
+	// program, in words for a person: the sandbox went, the daemon stopped,
+	// or the session was cut. It goes down only, and it is the last frame
+	// that a client reads. The daemon sends the same words once more after
+	// it, as a ShellErr frame, for a client of 0.4.1 or earlier: such a
+	// client skips a frame of a type it does not know, and it shows an
+	// error frame on its error output. See cutSession.
 	ShellCut byte = 5
 )
 
@@ -294,7 +297,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		// the program to give. The client learns from the end of the stream,
 		// with no exit frame, that the session did not end on its own.
 		s.Log.Info("a terminal session ended without the program", "id", id, "reason", why)
-		send(ShellCut, []byte(cutReason(why)))
+		cutSession(send, body.terminal(), cutReason(why))
 		return nil
 	}
 	if errors.Is(rerr, io.ErrUnexpectedEOF) {
@@ -313,7 +316,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
 		}
-		send(ShellCut, []byte("the stream of the program stopped in the middle; the program was ended"))
+		cutSession(send, body.terminal(), "the stream of the program stopped in the middle; the program was ended")
 		return nil
 	}
 
@@ -330,7 +333,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
 		}
-		send(ShellCut, []byte(cutReason(err)))
+		cutSession(send, body.terminal(), cutReason(err))
 		return nil
 	}
 	// Without a deadline, as every other write to the client: a reader that
@@ -346,6 +349,28 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// cutSession ends a session whose program did not end by itself: a cut frame
+// says why, and an error frame says it again for a client of 0.4.1 or
+// earlier. Such a client skips the cut frame, which it does not know, and
+// then reads only the end of the stream: it says that the sandbox may have
+// been killed, also when the daemon stopped and the sandbox runs. The error
+// frame is the one place where it shows words of the daemon, on its error
+// output, so the reason goes there, before its own message. A client of this
+// build reads nothing after the cut frame, and shows the reason once.
+func cutSession(send func(byte, []byte) error, terminal bool, why string) {
+	if send(ShellCut, []byte(why)) != nil {
+		return
+	}
+	line := "boxfork: " + why + "\n"
+	if terminal {
+		// The terminal of the client is in raw mode: the cursor is where
+		// the program left it, and a line feed alone does not go back to
+		// the start of a line.
+		line = "\r\nboxfork: " + why + "\r\n"
+	}
+	send(ShellErr, []byte(line))
+}
+
 // cutReason says to a person why a session ended without the exit status of
 // its program. Each kind of cut has a fixed reason, and an engine that cut
 // the session for a reason of its own, as Kubernetes does, gives its own
@@ -357,7 +382,7 @@ func cutReason(why error) string {
 	case errors.Is(why, sandbox.ErrNotFound):
 		return "the sandbox was killed or reached its timeout"
 	case errors.Is(why, sandbox.ErrStopping):
-		return "the daemon stopped, and it ended the program of the session; the sandbox keeps running"
+		return "the daemon stopped, and it ended the program of the session; the sandbox keeps running, and a new session can be opened in it once the daemon runs again"
 	case errors.Is(why, sandbox.ErrReset):
 		return sandbox.ErrReset.Error()
 	case errors.Is(why, context.DeadlineExceeded):

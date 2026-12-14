@@ -136,18 +136,43 @@ const frameWait = 20 * time.Second
 // next reads one frame, with a deadline.
 // cutShort reads the end of a session that ended without the exit code of
 // its program, and gives what the daemon said of it: one frame that says
-// why, and then the end of the stream. An exit frame there is an exit code
-// that the daemon did not have.
+// why, the same words in an error frame for a client of 0.4.1, and then the
+// end of the stream. An exit frame there is an exit code that the daemon
+// did not have.
 func (s *term) cutShort(what string) string {
 	s.t.Helper()
 	typ, p, err := s.next(what)
 	if err != nil || typ != ShellCut {
 		s.t.Fatalf("%s: the daemon sent a frame of type %d with %q (%v), want one that says why, and no exit frame", what, typ, p, err)
 	}
+	why := string(p)
+	if typ, p, err := s.next(what); err != nil || typ != ShellErr || !strings.Contains(string(p), "boxfork: "+why) {
+		s.t.Fatalf("%s: after the reason %q the daemon sent a frame of type %d with %q (%v), want an error frame that says it for a client of 0.4.1", what, why, typ, p, err)
+	}
 	if typ, p, err := s.next(what); err == nil {
 		s.t.Fatalf("%s: after the reason the daemon sent a frame of type %d with %q, want the end of the stream", what, typ, p)
 	}
-	return string(p)
+	return why
+}
+
+// as041 reads the rest of a session as the client of release 0.4.1 does,
+// and gives what that client shows on its two outputs: it shows a data frame
+// on its output and an error frame on its error output, skips a frame of a
+// type it does not know, and stops at the exit frame or the end of the
+// stream.
+func (s *term) as041(what string) (stdout, stderr string) {
+	s.t.Helper()
+	for {
+		typ, p, err := s.next(what)
+		switch {
+		case err != nil || typ == ShellExit:
+			return stdout, stderr
+		case typ == ShellData:
+			stdout += string(p)
+		case typ == ShellErr:
+			stderr += string(p)
+		}
+	}
 }
 
 func (s *term) next(what string) (byte, []byte, error) {
@@ -1073,6 +1098,38 @@ func TestAShellSessionIsCutShortWhenTheDaemonStops(t *testing.T) {
 	status, body := c.askTerm(sb.ID, nil)
 	if status != http.StatusServiceUnavailable || errCode(t, body) != "daemon_stopping" {
 		t.Fatalf("a session asked for while the daemon stops: status %d (%s)", status, body)
+	}
+}
+
+// A client of release 0.4.1 does not know the frame that says why a session
+// was cut, and it says of every cut that the sandbox may have been killed.
+// The daemon gives it the reason where it shows words of the daemon: on its
+// error output, in a line of its own, which comes before the message of that
+// client. A person then reads that the daemon stopped and that the sandbox
+// runs, and not only that the sandbox may be gone.
+func TestAClientOf041SeesThatTheDaemonStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  any
+		start string
+		end   string
+	}{
+		// A terminal in raw mode needs the return as well as the line feed,
+		// and the cursor can be in the middle of a line of the program.
+		{"with a terminal", nil, "\r\nboxfork: the daemon stopped", "\r\n"},
+		{"without a terminal", map[string]any{"tty": false}, "boxfork: the daemon stopped", "runs again\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newServer(t, nil)
+			sb := c.create(nil)
+			s := c.openTerm(sb.ID, tc.body)
+			c.srv.Manager.EndSessions(context.Background())
+			_, stderr := s.as041("the end of the session")
+			if !strings.HasPrefix(stderr, tc.start) || !strings.HasSuffix(stderr, tc.end) || !strings.Contains(stderr, "the sandbox keeps running") {
+				t.Fatalf("a client of 0.4.1 shows %q on its error output, want a line that starts with %q, says that the sandbox keeps running and ends with %q",
+					stderr, tc.start, tc.end)
+			}
+		})
 	}
 }
 

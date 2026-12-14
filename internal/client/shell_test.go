@@ -357,3 +357,39 @@ func TestAShellSessionCutShortSaysWhyTheDaemonCutIt(t *testing.T) {
 		t.Fatal("a session that was cut short has an exit code")
 	}
 }
+
+// The daemon says why it cut a session two times: in the cut frame, and in
+// an error frame after it for a client of 0.4.1, which does not know the cut
+// frame. This client shows the reason once, as the end of the session, and
+// never as words that the program wrote to its error output.
+func TestAShellSessionShowsTheReasonOfACutOnce(t *testing.T) {
+	const why = "the daemon stopped, and it ended the program of the session; the sandbox keeps running"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
+		api.WriteShellFrame(buf, api.ShellCut, []byte(why))
+		api.WriteShellFrame(buf, api.ShellErr, []byte("\r\nboxfork: "+why+"\r\n"))
+		buf.Flush()
+	}))
+	defer ts.Close()
+	c, err := client.New(ts.URL, "abx_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := c.Shell(ctx, "sbx_one", client.ShellOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	for i := 0; i < 2; i++ {
+		p, stderr, err := sh.Next()
+		if len(p) > 0 || !errors.Is(err, client.ErrShellCutShort) || !strings.HasSuffix(err.Error(), ": "+why) {
+			t.Fatalf("read %d of the session gave %q (error output %v) and %v, want no words of the program and the cut that says %q", i+1, p, stderr, err, why)
+		}
+	}
+}
