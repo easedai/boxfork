@@ -1,9 +1,11 @@
 package mcp_test
 
 import (
+	"context"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -149,6 +151,36 @@ func TestASlowDaemonIsNotWaitedForAndAskedAgain(t *testing.T) {
 	if got := offered(t, a.ask("tools/list", nil))["sandbox_create"]; slices.Contains(got, "isolation") {
 		t.Fatalf("once the daemon of 0.4.1 answers in time, sandbox_create offers %v", got)
 	}
+}
+
+// In a restart of the daemon, which refuses the connection until the new
+// daemon listens, tools/list does not wait for the new daemon. It gives the
+// list of this build at once.
+func TestARestartOfTheDaemonDoesNotHoldUpTheList(t *testing.T) {
+	d, err := apitest.New(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	ts := httptest.NewServer(d.Server.Handler())
+	c, err := client.New(ts.URL, apitest.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The daemon answered this client, which then reads a refused
+	// connection as a restart.
+	if _, err := c.Info(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ts.Close()
+
+	a := connect(t, func(s *mcp.Session) { s.Backend = c })
+	begin := time.Now()
+	reply := a.ask("tools/list", nil)
+	if took := time.Since(begin); took > listWait/2 {
+		t.Fatalf("tools/list took %v in a restart of the daemon, want less than %v", took, listWait/2)
+	}
+	isOwnList(t, reply)
 }
 
 // The end of the input ends the server also while the daemon does not
