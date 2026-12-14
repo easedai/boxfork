@@ -877,7 +877,9 @@ That takes 2 seconds at most.
 
 On Kubernetes, gVisor gives no end of the input to a program. Thus the program of the session, the program in the foreground, and each process between them get `SIGKILL` 2 seconds after the hangup.
 On Linux such a program reads the end of its input, and decides what it does. A program that ignores `SIGHUP` thus does not stay there.
-A job in the background stays. On Kubernetes, a job in the background that reads the terminal after the hangup waits until the sandbox ends.
+
+A job in the background stays. So does a job under `nohup` that a script started in the foreground, unless it is the program of the session.
+On Kubernetes, such a job that reads the terminal after the hangup waits until the sandbox ends.
 
 On Docker and in the process isolation mode, a program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux.
 It runs until it ends or until the sandbox ends.

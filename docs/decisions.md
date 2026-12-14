@@ -2404,6 +2404,7 @@ The job under `nohup` stayed in each case.
   - The hangup records the program, the group in the foreground, and each process of the session between them, as a nested shell.
     On gVisor the foreground is 0 once the leader of the session ended, so the record comes from the hangup.
   - After 2 seconds, what is left of that record gets `SIGKILL`. A job in the background is not in the record, and stays.
+    A process of the foreground that ignores `SIGHUP` stays too, if it is not the program and does not wait for the foreground. An example is a job that a script starts under `nohup`.
   - The helper ends only after that, also when the program ended at the hangup.
 - The mark of a session on a terminal starts with `tty_`, for example `BOXFORK_SESSION=tty_abc`.
   `guest hangup` sends `SIGHUP` to the leader of the helper with that mark, and to no other process.
@@ -2504,6 +2505,8 @@ Each case ran 20 times or more on each engine after the change:
 - On Kubernetes, under gVisor, the program, the foreground and each process between them that ignores the hangup get `SIGKILL` after 2 seconds.
   Linux gives such a program the end of its input, and the program decides what it does.
 - On Kubernetes, a job in the background that reads the terminal after the hangup waits until the sandbox ends. Linux gives it the end of its input.
+  So does a process of the foreground that ignores `SIGHUP`, is not the program, and waits for no other process.
+  On `main`, a job under `nohup` that a script started stayed on Kubernetes, because the helper ended with the script, and it stays now.
 - A `SIGSTOP` that comes in the same moment as a `Ctrl-Z` is undone by the `SIGCONT` of the helper. Linux keeps such a process stopped.
 - Under gVisor, a child of a program that catches `SIGTSTP` stays stopped after `Ctrl-Z`. The helper sees only the stop of the program.
 - The helper reads `/proc` and then signals each process. Between the two, a process can end and its number can go to a new process.
