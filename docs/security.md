@@ -1043,10 +1043,11 @@ A volume stays when a sandbox goes, so its data can go from one sandbox to the n
 [internal/sandbox/volume.go](../internal/sandbox/volume.go) has the rules that limit volumes:
 
 - A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on Docker is `boxfork-vol-<mark>-<name>`, with the mark of the daemon.
-- The daemon uses and deletes only its own volumes. These are the volumes with its labels, its mark and the correct name, and the volumes in `adopted_volumes` of its state file.
-  It does not touch other volumes of the engine.
+- The daemon uses and deletes only its own volumes. These are the volumes with its labels, its mark and the correct name, and the volumes with a claim of its mark.
+  It does not touch other volumes of the engine, and it never takes a volume with the claim of another daemon.
 - A request for a volume of a different daemon gets `404 volume_not_found`, with the message for a volume that does not exist. Thus a client of one daemon cannot find out the names of the volumes of a different daemon.
 - Only the administrator gives a daemon a volume without its mark, with the flag `--adopt-volume` of `boxfork serve`. No route of the API does it.
+  The flag refuses a volume of another daemon without `:gone`, and each volume that a container of another daemon mounts.
 - A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.boxfork`, `/proc`, `/sys` or `/dev`.
 - A sandbox mounts a maximum of 16 volumes.
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
@@ -1422,7 +1423,9 @@ These rules limit what it removes and what it reads:
 - The mark is not a secret. `GET /v1/info` gives it, and each container has it in a label.
 - It does not remove a container with the mark of a different daemon, or with no mark. A container of 0.4.1 or earlier has no mark.
   It writes the ID, the name and the two marks of each such container to its log. While such a container runs, the daemon gives its GPUs to no sandbox.
-  Such a container can hold a volume, a snapshot or a GPU. The refusal of the call then names the container and gives the command that removes it.
+
+  Such a container can hold a volume, a snapshot or a GPU. The refusal of the call then says that a container of another daemon holds it.
+  It names nothing of that container, so a client of one daemon does not learn the containers of another. The log of the start names it.
 - It finds the container of each record by the ID of the container in the state file, not by the name.
   If it drops a record because the container stopped, it removes that container. The record proves that the container is its own, also without a mark.
 - It gives a new name to each container of a record that has the ID of its sandbox in its name. A daemon of 0.4.1 or earlier made such names.
@@ -1466,11 +1469,15 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
 - **Two daemons on one engine.** The second daemon does not remove the containers of the first one, because they have the mark of the first daemon.
   It does not list, mount or delete a volume or a snapshot of the first daemon.
-  The two daemons still share the network `boxfork`, the firewall chain `BOXFORK-METADATA` and the pulled images, and no code refuses the second daemon.
+  The two daemons still share the network `boxfork`, the firewall chain `BOXFORK-METADATA`, the GPUs and the pulled images, and no code refuses the second daemon.
   A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
-- **A volume of 0.4.1 or earlier at the upgrade.** On an engine where nothing shows a second daemon, the first daemon that starts after the upgrade owns each such volume. A second daemon of 0.4.1 with no sandbox does not show.
+
+  A daemon holds the GPUs only of the containers of another daemon that it saw at its start. Thus two daemons can give one GPU to two sandboxes.
+  Do not give `--gpus` to both daemons of one engine, or give each one other GPUs.
+- **A volume of 0.4.1 or earlier at the upgrade.** On an engine where nothing shows a second daemon, the first daemon that starts after the upgrade claims each such volume. A second daemon of 0.4.1 with no sandbox does not show.
   Where something shows a second daemon, no daemon lists a volume that no record names, and its data stays. The administrator gives it to one daemon with `--adopt-volume`.
-  Two daemons that each get it with that flag can each delete it.
+
+  The claim on the engine keeps a second daemon from the volume. With `:gone`, the administrator takes a volume from a daemon that is gone for good. If that daemon runs after all, it loses the volume.
 - **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
   Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.
 - **A file system that gives itself no stable identity.** On such a file system a remount can change the identity of the data directory. The daemon then takes a new mark, as for a copy.

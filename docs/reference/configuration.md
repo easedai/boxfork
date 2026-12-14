@@ -53,7 +53,9 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 | `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. `0` means that the daemon keeps none. Waiting sandboxes do not count for `--max-sandboxes`. |
 | `--connection-idle <duration>` | `1m` | The time that the daemon keeps the kept connection of a sandbox open after its last command. `0` gives each command its own connection. |
 | `--volume name:/path[:ro]` | none | A volume that the daemon mounts in each new sandbox. `:ro` mounts it read-only. The daemon creates the volume if it does not exist. You can give this flag more than one time. |
-| `--adopt-volume <name on the engine>` | none | A volume of boxfork without the mark of this daemon that the daemon owns from this start: a volume of 0.4.1 or earlier, or a volume of the original of a copied data directory. Give the name that `docker volume ls` shows, for example `boxfork-vol-models`. The state file keeps it, so you give the flag one time. You can give this flag more than one time. See [Volumes of a daemon](#volumes-of-a-daemon). |
+| `--adopt-volume <name on the engine>[:gone]` | none | A volume of boxfork without the mark of this daemon that the daemon owns from this start, with a claim on the engine. Give the name that `docker volume ls` shows, for example `boxfork-vol-models`. The daemon refuses a volume with the mark or the claim of another daemon, unless `:gone` says that that daemon is gone for good. It refuses each volume that a container of another daemon mounts. The claim stays, so you give the flag one time. You can give this flag more than one time. See [Volumes of a daemon](#volumes-of-a-daemon). |
+| `--release-volume <name>` | none | A volume that this daemon took over and gives back, by the name that `boxfork volumes` lists. The daemon removes its claim and keeps the data. It keeps a volume that its sandboxes or `--volume` use. You can give this flag more than one time. |
+| `--adopt-volumes <mode>` | `all` | What the first start after an upgrade from 0.4.1 or earlier takes over where nothing on the engine shows a second daemon: `all`, each volume of 0.4.1, or `proven`, only those that the state file or `--volume` names. Give `proven` to each daemon when two daemons share one engine. |
 | `--dns <ip>` | The name servers that the engine uses | A name server for sandboxes, as an IP address. You can give this flag more than one time. |
 | `--block-metadata <mode>` | `auto` | `auto`, `require` or `off`. See [Metadata service of the cloud](#metadata-service-of-the-cloud). |
 
@@ -149,18 +151,20 @@ At start, a daemon removes each sandbox container with its own mark that is not 
 A daemon lists, mounts and deletes only its own volumes. A volume that the daemon makes has the name `boxfork-vol-<mark>-<name>` on Docker and the label `boxfork.daemon=<mark>`.
 Thus two daemons on one engine can each have a volume with the same name. A request for a volume of a different daemon gets `404 volume_not_found`, as for a volume that does not exist.
 
-A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. The first start on a state file of 0.4.1 or earlier looks at the engine.
-If nothing there shows a second daemon, the daemon owns each such volume. These things show a second daemon:
+A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. A daemon that takes over such a volume makes a claim on the engine: an empty volume `boxfork-claim-<name>` with the labels `boxfork.claim` and `boxfork.daemon`.
+Each daemon reads the claims, so a volume with the claim of another daemon is not its own. The claim goes with its volume.
 
-- a container of boxfork that no record of the state file names
+The first start on a state file of 0.4.1 or earlier looks at the engine. If nothing there shows a second daemon, the daemon takes over each such volume without a claim. These things show a second daemon:
+
+- a container of boxfork that no record of the state file names and that has not the mark of this daemon
 - an image of a snapshot that the state file does not name, for example of a suspended sandbox
-- a container or a volume with a different mark
+- a volume or a claim with a different mark
 
-If something shows a second daemon, the daemon owns only some of these volumes. A record of the state file must mount the volume, or a flag `--volume` must name it.
+If something shows a second daemon, or with `--adopt-volumes proven`, the daemon takes over only some of these volumes. A record of the state file must mount the volume, or a flag `--volume` must name it.
 It does not own a different volume without a mark, because the other daemon can own it. It writes a warning at each start, with the name of the volume and the flag `--adopt-volume` that gives it to the daemon.
-The take-over happens one time: the state file then has the version `2`.
 
-A copy of a data directory owns no volume of the original. Its log names each volume with the mark of the original in the same way.
+A copy of a data directory owns no volume of the original. Its log names each volume with the mark of the original, with the flag `--adopt-volume <volume>:gone`.
+At each start, the daemon also writes one warning for each mark that is on volumes or claims and on no container of the engine.
 
 In the process isolation mode and on Kubernetes, a volume keeps the name `boxfork-vol-<name>`. The folder of the engine of the process mode is in the data directory.
 The API service on Kubernetes reads only the claims of its release.
@@ -319,6 +323,10 @@ At its start the daemon lets anyone walk through the directories above its own f
 A walk through a directory is not a read of it, and the files of the daemon in those directories stay unreadable.
 The daemon writes one line that names the directories that it changed.
 
+Run one daemon of this mode in one container. The daemons of the mode give their sandboxes Linux users from one range.
+A second daemon thus gives its sandboxes the users of the sandboxes of the first.
+A daemon of the mode holds the lock `/run/boxfork-process.lock`, and a second one in the same container does not start.
+
 Run the daemon as the first process of its container, or under an init that collects orphaned processes.
 A program that a sandbox leaves running loses its parent.
 A process that waits to be collected counts against the limit of processes of its sandbox.
@@ -337,6 +345,8 @@ The daemon creates the directory with mode `0700` if it does not exist.
 |---|---|
 | `api-key` | The API key, on one line. Mode `0600`. |
 | `state.json` | The state file: the records of the sandboxes, the snapshots and the pools. |
+| `mark.json` | The mark of the daemon and the identity of the data directory. A release of 0.4.1 or earlier does not write it, so the mark stays after a downgrade, and also when the state file is lost. |
+| `daemon.lock` | The lock of the data directory. The daemon holds it while it runs, and a second daemon on the same directory does not start. |
 | `.state-*` | A temporary file. The daemon writes the new state here and then renames it to `state.json`. |
 | `process/` | Only with `--isolation process`: the folder, the record, the snapshots and the volumes of each sandbox. See [The process mode](#the-process-mode). |
 
@@ -372,7 +382,6 @@ The clients on the same machine read this file. See [cli.md](cli.md).
 | `daemon` | The mark of the daemon. It is in the label `boxfork.daemon` of each container and each volume that the daemon makes. |
 | `folder` | The identity of the data directory. A different identity at a start shows a copy of the directory. |
 | `copied_from` | The mark of the data directory that this one is a copy of. Absent for a directory that is not a copy. |
-| `adopted_volumes` | The volumes without the mark of the daemon that the daemon owns, by name, with the name of each one on the engine. Absent when empty. See [Volumes of a daemon](#volumes-of-a-daemon). |
 | `sandboxes` | One record for each sandbox. This includes the waiting sandboxes of the pools. |
 | `snapshots` | One record for each snapshot. Absent when empty. |
 | `pools` | One record for each pool. Absent when empty. |

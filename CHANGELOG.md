@@ -1,12 +1,23 @@
 # Changelog
 
 This page lists the changes of each release of boxfork that a user sees. It is for a person who installs, upgrades or uses boxfork.
-Each release has these parts, when it has items for them: Added, Changed, Fixed and Security.
+Each release has these parts, when it has items for them: Upgrade, Added, Changed, Fixed and Security.
+The part Upgrade says what to do before and after the upgrade. The release notes on GitHub start with it.
+
 The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) list each commit.
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
 ## Unreleased
+
+### Upgrade
+
+- **Two daemons on one Docker:** before the upgrade, add `--adopt-volumes proven` to the settings of each daemon of that Docker, for example in `BOXFORK_EXTRA_ARGS` of `/etc/boxfork/boxfork.env`.
+  Then the first start of each daemon takes over only the volumes of 0.4.1 that its own sandboxes mount or that its `--volume` names.
+  After the upgrade, give each other volume of 0.4.1 to the daemon that owns it, with `--adopt-volume boxfork-vol-<name>`. The log of each daemon names these volumes.
+  Without that flag, the first daemon to start can take each volume of 0.4.1 of an idle second daemon. Then use `--release-volume <name>` on the first daemon, and `--adopt-volume` on the second.
+- **One daemon on one Docker:** you do nothing. At its first start, the daemon takes over each volume of 0.4.1, with its name and its data. Its log says how many volumes it took.
+- Only one daemon can use one data directory now, and only one daemon of `--isolation process` can run in one container. A second one does not start, and says why.
 
 ### Changed
 
@@ -21,7 +32,7 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The state file keeps the mark with the identity of the data directory, so a copy of the directory gets a mark of its own. Without the state file, the next start removes none of the containers of before: remove them by hand.
 
   A start that drops a sandbox because its container stopped also removes that container. The trial containers of the checks of gVisor have the mark, so a start removes those that a daemon left.
-  A container that the daemon leaves can hold a volume, a snapshot or a GPU. The refusal of the call then names it and the command that removes it.
+  A container that the daemon leaves can hold a volume, a snapshot or a GPU. The refusal of the call then says that a container of another daemon holds it, and names nothing of that container. The log of the start names it.
 
   A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
   [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
@@ -33,20 +44,18 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A new volume has the mark of its daemon in the label `boxfork.daemon` and in its name on Docker: `boxfork-vol-<mark>-<name>`. Thus two daemons can each have a volume with the same name.
   **Change your scripts:** find a volume on Docker with `docker volume ls --filter label=boxfork.volume=<name>`, not by the name `boxfork-vol-<name>`.
 
-  **After an upgrade from 0.4.1 or earlier:** on a Docker with one daemon, you do nothing. At its first start, the daemon owns each volume of 0.4.1, and each one keeps its name and its data.
-  Its log says how many volumes it took. The daemon first makes sure that nothing on Docker shows a second daemon.
-  A container or an image of a snapshot that its state file does not name shows one, and so does a different mark.
+  A volume of 0.4.1 or earlier keeps its name. The daemon that takes it over makes a claim on Docker: an empty volume `boxfork-claim-<name>` with its mark. Each daemon reads the claims, so a second daemon does not take, list, mount or delete such a volume.
 
-  If something shows a second daemon, read the log of the first start. The daemon then owns only each volume of 0.4.1 that a sandbox of its state file mounts or that `--volume` names.
-  It does not list a different volume of 0.4.1, because the other daemon can own it.
+  At the first start after the upgrade, the daemon takes over each volume of 0.4.1 if nothing on Docker shows a second daemon.
+  Else it takes over only each volume that its sandboxes mount or that `--volume` names, and its log names each other one.
+  A container or an image of a snapshot that its state file does not name shows a second daemon. So does a different mark, or a claim of another daemon.
+  [A volume is not in the list](docs/troubleshooting.md#a-volume-is-not-in-the-list) gives the steps for a volume that the daemon did not take.
 
-  The log names each such volume, with the flag that gives it to the daemon: `--adopt-volume boxfork-vol-<name>`.
-  Give that flag one time for each volume that is yours. Do not make a volume with the same name before that.
-  [A volume is not in the list](docs/troubleshooting.md#a-volume-is-not-in-the-list) gives the steps.
+  The data directory keeps the mark in the new file `mark.json`, which 0.4.1 does not touch. A lost state file, or one of before the upgrade, thus keeps the mark and the volumes.
+  A start then leaves the containers of its mark that the state file has no record of, and says so.
+  A start that fails leaves the state file as it was. Before, one failed start after a restore of the state file wrote it without its records, and the next start removed the sandboxes.
 
-  The take-over happens one time. A daemon that comes on Docker later gets none of these volumes.
-
-  A copy of a data directory owns no volume of the original. A restored daemon takes over the volumes of the original with the same flag.
+  A copy of a data directory owns no volume of the original. A restored daemon takes over the volumes of the original with `--adopt-volume <name>:gone`.
   A daemon of 0.4.1 or earlier does not see the volumes that this build makes. The process isolation mode and Kubernetes keep the names of their volumes.
   [Decision 46](docs/decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
@@ -62,8 +71,10 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 ### Added
 
 - The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
-- The flag `--adopt-volume <name on Docker>` of `boxfork serve`. With it, the daemon owns a volume without its mark from that start on.
-  Examples are a volume of 0.4.1 or earlier and a volume of the original of a copied data directory.
+- The flags `--adopt-volume`, `--release-volume` and `--adopt-volumes` of `boxfork serve`.
+  `--adopt-volume <name on Docker>` gives the daemon a volume without its mark, with a claim. It refuses a volume of another daemon, unless `:gone` after the name says that the other daemon is gone for good.
+  It refuses each volume that a container of another daemon mounts. `--release-volume <name>` removes the claim of the daemon and keeps the data.
+  `--adopt-volumes proven` keeps the first start after an upgrade to the volumes that the state file and `--volume` name.
 
 - HTTPS for a domain with one option of the installer: `install.sh --tls-domain box.example.com` ([#63](https://github.com/mvplab-ai/boxfork/issues/63)).
   The installer installs certbot of the distribution, gets a certificate through port 80 and turns on `certbot.timer`, which renews it.

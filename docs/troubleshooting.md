@@ -110,7 +110,7 @@ Such a container comes from one of these:
 - a copy of the data directory, which has a mark of its own
 - a state file that is gone
 
-While it runs, the daemon gives its GPUs to no sandbox. A delete of a volume or a snapshot that it holds gets `in_use`, and the message names the container.
+While it runs, the daemon gives its GPUs to no sandbox. A delete of a volume or a snapshot that it holds gets `in_use`. The message says that a container of another daemon holds it, and the log of the start names the container.
 Compare the mark of the container with the mark of each daemon on the engine. If no daemon has its mark, and no daemon has a record of it, remove it:
 
 ```sh
@@ -687,34 +687,37 @@ The code is `DeleteSnapshot` in [internal/sandbox/snapshot.go](../internal/sandb
 ### A volume is not in the list
 
 A daemon lists, mounts and deletes only its own volumes. A request for a different volume gets `volume not found` (HTTP 404, `volume_not_found`).
-A volume of boxfork on Docker that no daemon lists comes from one of these:
+A volume of boxfork on Docker that this daemon does not list comes from one of these:
 
 - a release of 0.4.1 or earlier, if Docker showed a second daemon at the upgrade and nothing of the state named the volume
+- a different daemon, which made the volume or claimed it
 - the data directory that this one is a copy of, for example before a restore
-- a state file that is gone, or a downgrade to 0.4.1 or earlier, because the daemon then has a new mark
 
-At the first start after the upgrade, the line `the engine shows a second daemon` gives the container, the image or the volume that showed it.
-At each start, the daemon writes a warning for each volume of the first two kinds.
-The warning starts with `this daemon does not list, mount or delete a volume`, and its field `take_over` gives the flag.
-This command lists each volume of boxfork on Docker, with its mark and its name:
+At the first start after the upgrade, the line `the engine shows a second daemon` gives the container, the image, the volume or the claim that showed it.
+At each start, the daemon writes a warning for each volume of the first and the last kind, and its field `take_over` gives the flag.
+It writes one warning for each mark that is on volumes or claims and on no container: that daemon is stopped, or gone for good.
+This command lists each volume and each claim of boxfork on Docker, with its mark:
 
 ```sh
-docker volume ls --filter label=boxfork.managed=true --format '{{.Name}}  {{.Label "boxfork.daemon"}}  {{.Label "boxfork.volume"}}'
+docker volume ls --filter label=boxfork.managed=true --format '{{.Name}}  {{.Label "boxfork.daemon"}}  {{.Label "boxfork.volume"}}{{.Label "boxfork.claim"}}'
 ```
 
-A volume without a mark comes from 0.4.1 or earlier. `boxfork info` of each daemon gives its mark.
+A volume without a mark comes from 0.4.1 or earlier. A claim `boxfork-claim-<name>` gives the daemon that took the volume over. `boxfork info` of each daemon gives its mark.
 
-**Caution:** Give a volume to a daemon only if no other daemon that runs uses it. Two daemons that own one volume can each delete it.
+**Caution:** Give a volume to a daemon only if no other daemon that runs uses it. Each daemon that owns one volume can delete it.
 
 1. Find the name of the volume on Docker in the warning or in the list, for example `boxfork-vol-models`.
-2. If the daemon has a volume with the same name and you do not need it, delete it with `boxfork rmvolume <name>`.
-3. Start the daemon one time with the flag `--adopt-volume boxfork-vol-models`. For the service, add the flag to `BOXFORK_EXTRA_ARGS` in `/etc/boxfork/boxfork.env` and run `sudo systemctl restart boxfork`.
-4. Run `boxfork volumes`. The volume is in the list, with its old name.
-5. Remove the flag from the settings. The state file keeps the volume.
+2. A different daemon can hold the volume with a wrong claim. If so, start that daemon one time with `--release-volume models`. That daemon removes its claim and keeps the data.
+3. If the daemon has a volume with the same name and you do not need it, delete it with `boxfork rmvolume <name>`.
+4. Start the daemon one time with the flag `--adopt-volume boxfork-vol-models`. For the service, add the flag to `BOXFORK_EXTRA_ARGS` in `/etc/boxfork/boxfork.env` and run `sudo systemctl restart boxfork`.
+   If the volume has the mark or the claim of a daemon that is gone for good, add `:gone`: `--adopt-volume boxfork-vol-<mark>-models:gone`.
+5. Run `boxfork volumes`. The volume is in the list, with its old name.
+6. Remove the flag from the settings. The claim on Docker keeps the volume with the daemon.
 
-To delete a volume that no daemon uses, use `docker volume rm` with its name on Docker.
+The daemon refuses the flag for a volume of a daemon that can still run. It also refuses a volume that a container of another daemon mounts. The warning of the refusal gives the mark of the owner.
+To delete a volume and its claim that no daemon uses, use `docker volume rm` with their names on Docker.
 
-The code is `adoptVolumes` and `adoptOne` in [internal/sandbox/volume.go](../internal/sandbox/volume.go).
+The code is `adoptVolumes`, `adoptOne` and `releaseOne` in [internal/sandbox/volume.go](../internal/sandbox/volume.go).
 
 ## A client is refused
 

@@ -117,7 +117,7 @@ The jobs before the publication run for each tag and for each dry run:
 
 | Job | What it does |
 |---|---|
-| `version and release notes` | It reads the version from the tag and does the checks of the tag. It writes the release notes: the install command, the verify commands, the images and the commits since the last tag. |
+| `version and release notes` | It reads the version from the tag and does the checks of the tag. It writes the release notes: the part `Upgrade` of the section of the version in `CHANGELOG.md` first, then the install command, the verify commands, the images and the commits since the last tag. |
 | `fast`, `e2e` | The workflows [fast.yml](../.github/workflows/fast.yml) and [e2e.yml](../.github/workflows/e2e.yml), called as they are. [testing.md](testing.md#what-ci-runs) tells what they prove. |
 | `archives and checksums` | `make dist` with the version, and with the address of the release in `RELEASE`. Then `SHA256SUMS`, the checksums of the four archives, `install.sh`, `install-client.sh` and `cloud-startup.sh`. It runs `make dist` two times, and makes sure that the two builds give the same files. |
 | `install on amd64`, `install on arm64` | On a runner of that chip type: it checks the checksums, and it runs `install.sh` from standard input, as `curl ... \| sudo sh` does, with `--isolation gvisor`. Then it runs one sandbox with the CLI and makes sure that the sandbox runs under gVisor. |

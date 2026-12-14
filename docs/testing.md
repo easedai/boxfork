@@ -706,8 +706,10 @@ The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found 
 | The same name in each daemon | B makes a volume with the same name. `docker volume ls --filter label=boxfork.volume=models` finds both. Each daemon reads its own file, and a delete on B leaves the file of A. |
 | A snapshot of daemon A | B does not list it, does not start a sandbox from it or from its image, and does not delete it. A starts a sandbox from it. |
 | The containers and a restart of B | The restart removes no container of A, and the sandbox of A answers. |
-| A copy of the data directory of A | The copy has a mark of its own. It does not list, delete or mount the volume of A, and its log gives the flag that takes the volume over. |
-| A restore | With A stopped, the copy takes over the volume with `--adopt-volume` and reads the file of A. It keeps the volume at a start without the flag. |
+| Two daemons | A second daemon on the data directory of A does not start, and says why. |
+| A copy of the data directory of A | The copy has a mark of its own. It does not list, delete or mount the volume of A, and its log gives the flag that takes the volume over. `--adopt-volume` does not take the volume while A can run, and with `:gone` not while a sandbox of A mounts it. |
+| A restore | With A stopped, the copy takes over the volume with `--adopt-volume` and `:gone`, and reads the file of A. It keeps the volume at a start without the flag, by its claim. A, started again, does not list the volume. |
+| B loses its state file | B keeps its mark and lists its volume. The start leaves the container of the sandbox that it has no record of, and says so. |
 
 On 14 December 2026, on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`, 35 checks passed and none failed.
 The build of `main` before decision 46 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.

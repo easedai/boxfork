@@ -105,7 +105,15 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$GITHUB_SHA^" 2>/dev/null || true)"
+          # The part Upgrade of the section of this version in CHANGELOG.md
+          # comes first: what a person does before and after the upgrade.
+          awk -v v="$VERSION" '/^## / { sec = ($2 == v); next } sec && /^### / { up = ($0 == "### Upgrade"); next } sec && up' CHANGELOG.md >"$RUNNER_TEMP/upgrade.md"
           {
+            if grep -q . "$RUNNER_TEMP/upgrade.md"; then
+              echo "## Before you upgrade"
+              cat "$RUNNER_TEMP/upgrade.md"
+              echo
+            fi
             echo "## Install"
             echo
             echo "On a Linux machine, x86_64 or arm64:"

@@ -10,8 +10,8 @@ The engine side is in [internal/engine/docker.go](../../internal/engine/docker.g
 ## In short
 
 - A volume is an engine volume with the name `boxfork-vol-<mark>-<name>` and the labels `boxfork.managed=true`, `boxfork.volume=<name>` and `boxfork.daemon=<mark>`. The daemon examines the name and the labels each time.
-- A daemon owns only its own volumes: those with its mark, and those that its state file names in `adopted_volumes`. It does not list, mount or delete a volume of a different daemon on the same engine.
-- The daemon keeps no record of a volume that it made, so a lost state file loses no volume. The state file keeps only the engine names of the volumes without its mark that it owns.
+- A daemon owns only its own volumes: those with its mark, and those with a claim of its mark on the engine. It does not list, mount or delete a volume of a different daemon on the same engine.
+- The daemon keeps no record of a volume, so a lost state file loses no volume. The mark is in `mark.json` of the data directory as well, and the claims are on the engine.
 - The daemon gives the engine only the name of a volume, never a path of the host.
 - The daemon deletes a volume only when a client asks, and never while a sandbox mounts it.
 - The model cache is a default volume that each sandbox mounts read-only, so model files are on the host only one time.
@@ -50,11 +50,12 @@ The labels prove that boxfork made the volume, and which daemon made it.
 
 The daemon finds the engine name of its volume with `engineName`:
 
-- If the state file names the volume in `adopted_volumes`, the engine name is the one there. Such a volume has no mark of the daemon: a volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no label `boxfork.daemon`.
+- If the daemon took the volume over, the engine name is the one of its claim. Such a volume has no mark of the daemon: a volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no label `boxfork.daemon`.
 - Else the engine name is the one that `newEngineName` gives.
 
 `mine` then decides if a volume of the engine is the volume of the daemon. The engine name, `boxfork.managed=true` and `boxfork.volume` must be correct.
-The label `boxfork.daemon` must be the mark of the daemon, except for a volume in `adopted_volumes` and on an engine with `PrivateVolumes`.
+A claim on the volume decides: its mark must be the mark of the daemon. Without a claim, the label `boxfork.daemon` must be the mark of the daemon, except on an engine with `PrivateVolumes`.
+A claim is an empty volume `boxfork-claim-<name>` with the labels `boxfork.managed=true`, `boxfork.claim=<engine name of the volume>` and `boxfork.daemon=<mark>`. `claimOf` reads it for one volume, and `engineVolumes` lists the claims with the volumes.
 
 Two functions use this check:
 
@@ -74,7 +75,7 @@ Two functions use this check:
 | `engine.Volume` | `Name`, `Labels`, `CreatedAt` | A volume as the engine reports it. |
 
 There is no `volRecord`. The fields `volMu`, `volPending`, `volDeleting` and `adopted` of `Manager` are the only volume data in the memory of the daemon.
-`adopted` is the field `adopted_volumes` of the state file. `m.mu` protects it.
+`adopted` comes from the claims of the mark at each start. `m.mu` protects it.
 
 ## The volumes of an earlier build, and of a copy
 
@@ -92,7 +93,10 @@ An engine cannot change the labels of a volume after its create. Thus a volume o
    The field `take_over` of the warning gives the flag.
 
 The state file then has the version `2`, and the next start does steps 1 and 2 no more.
-`settleMark` empties `adopted_volumes` when it finds a copy of the data directory: the copy owns no volume of the original.
+A copy of the data directory gets a new mark (`settleMark`), so it has no claim: the copy owns no volume of the original.
+
+`claimVolume` makes a claim and reads it back. The engine makes a volume of one name one time. Thus of two daemons that claim at the same moment, only one finds its mark on the claim.
+`adoptVolumes` also removes each claim of the daemon whose volume is gone, and `releaseOne` removes a claim for `--release-volume`.
 `DeleteVolume` removes the name from `adopted`. `createVolume` removes a name from `adopted` when the engine has no such volume any more.
 
 ### Engines with private volumes
@@ -513,6 +517,7 @@ The most important tests:
 | `TestWhatShowsASecondDaemonAtAnUpgrade` | Each thing that shows a second daemon keeps the take-over to what the state file names. |
 | `TestTwoDaemonsOfAnEarlierBuildTakeNothingOfEachOther` | Two daemons of an earlier build, one with a suspended sandbox: neither upgrade takes a volume that the records of the other mount. |
 | `TestAnUpgradeTakesOverTheVolumesThatItsStateNames` | On an engine with a second daemon: the take-over of the volumes of an earlier build that a record or `--volume` names, the warning for the others, `--adopt-volume` and its refusals. |
+| [review_volumes_test.go](../../internal/sandbox/review_volumes_test.go) | The runs of the review: a state file put back, each start that fails, two idle daemons one after the other, the race of two claims, the refusals of `--adopt-volume`, a lost state file, and the lock of the data directory. |
 | `TestACopyOfADataFolderLeavesTheVolumesOfTheOriginal` | A copy does not list, mount or delete a volume of the original, and takes it over only with `--adopt-volume`. |
 | `TestTheVolumesOfAPrivateEngineStayWithTheirDataFolder` | On an engine with `PrivateVolumes`, a copy of the data directory keeps its volumes. |
 | `TestVolumeNamesAndMountPathsAreChecked` | Each rule of `volumeName` and `checkMounts`. |

@@ -440,6 +440,11 @@ A new sandbox can then start from the snapshot: `boxfork snapshot <sandbox>`, an
 
 ### Upgrade
 
+**Two daemons on one Docker:** before the upgrade from 0.4.1 or earlier, add `--adopt-volumes proven` to `BOXFORK_EXTRA_ARGS` in `/etc/boxfork/boxfork.env` of each daemon.
+Then the first start of each daemon takes over only the volumes of 0.4.1 that its own sandboxes mount or that its `--volume` names.
+After the upgrade, give each other volume to its daemon with `--adopt-volume`, as [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list) shows.
+With one daemon on one Docker, you do nothing.
+
 Run the install command again on the machine:
 
 ```sh
@@ -452,11 +457,12 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.
 - The daemon replaces the waiting sandboxes of the pools, because the build changed.
 - The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
-- An upgrade from 0.4.1 or earlier keeps each volume and its data. On a Docker with one daemon, the daemon owns each volume of 0.4.1, and its log says how many it took.
-  A container, an image of a snapshot or a mark on Docker can show a second daemon. The daemon then owns only each volume that a sandbox of its state file mounts or that `--volume` names.
-  It then does not list a different volume of 0.4.1, and its log names each one with the flag that gives it to the daemon.
+- An upgrade from 0.4.1 or earlier keeps each volume and its data. On a Docker with one daemon, the daemon takes over each volume of 0.4.1, and its log says how many it took.
+  For each one, it makes a claim on Docker: an empty volume `boxfork-claim-<name>` with its mark, which keeps a second daemon from the volume.
+  A container, an image of a snapshot, a mark or a claim on Docker can show a second daemon. The daemon then takes over only each volume that a sandbox of its state file mounts or that `--volume` names.
 
-  See [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list). The take-over happens one time, at the first start after the upgrade.
+  It then does not list a different volume of 0.4.1, and its log names each one with the flag that gives it to the daemon.
+  See [A volume is not in the list](troubleshooting.md#a-volume-is-not-in-the-list).
 
 [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
 
@@ -521,17 +527,19 @@ A volume has no size limit. `docker volume ls --filter label=boxfork.volume=<nam
 ### Two daemons on one Docker
 
 One Docker can serve two daemons, each with a data directory of its own and a port of its own.
+A daemon locks its data directory, so a second daemon on the same directory does not start.
 Each daemon has a mark, and it puts the mark on each container and each volume that it makes. `boxfork info` gives the mark.
 This table gives what the two daemons keep apart on Docker, and what they share:
 
 | Thing on Docker | Kept apart | What you must know |
 |---|---|---|
 | The containers of the sandboxes and of the pools, and the trial containers | Yes. A start removes only the containers with the mark of its daemon. | A daemon of 0.4.1 or earlier removes the containers of the other daemon at its start. |
-| Volumes | Yes. A daemon lists, mounts and deletes only its own volumes. For a volume of the other daemon, it gives the answer for a volume that does not exist: `404 volume_not_found`. | Each daemon can have a volume with the same name. The name on Docker is `boxfork-vol-<mark>-<name>`. |
+| Volumes | Yes. A daemon lists, mounts and deletes only its own volumes. For a volume of the other daemon, it gives the answer for a volume that does not exist: `404 volume_not_found`. | Each daemon can have a volume with the same name. The name on Docker is `boxfork-vol-<mark>-<name>`. A volume of 0.4.1 belongs to the daemon of its claim `boxfork-claim-<name>`. |
 | Snapshots, also the snapshots that `boxfork run` keeps | Yes. A daemon lists, uses and deletes only the snapshots of its state file. It refuses a create from the image of a snapshot. | A user of Docker can read the image of each snapshot. |
 | The network `boxfork` | No. The sandboxes of both daemons are on it. A sandbox cannot reach a different sandbox. | The name server of Docker gives the names and addresses of the containers of both daemons to a trusted sandbox, and to a sandbox of `--isolation container`. |
 | The firewall chain `BOXFORK-METADATA` | No. | Give both daemons the same `--block-metadata`. A daemon with `--block-metadata off` removes the rules at its start. The other daemon sets them again within 30 seconds. |
 | The images that Docker pulled | No. | No daemon removes them. |
+| The GPUs of the machine | No. | A daemon holds the GPUs only of the containers of the other daemon that it saw at its start. Thus two daemons can give one GPU to two sandboxes. Give `--gpus` to one daemon only, or name other GPUs for each. |
 
 **Caution:** Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own and does not touch the volumes of the original. But it holds the sandboxes and the snapshots of before the copy, and two daemons then use them.
 
