@@ -889,7 +889,8 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		keepSandbox = true
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := c.Kill(away, sb.ID); err != nil {
+		// A sandbox that the daemon does not know is removed already.
+		if err := c.Kill(away, sb.ID); err != nil && !client.IsNotFound(err) {
 			return fmt.Errorf("removing the sandbox %s: %w", sb.ID, err)
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s is removed\n", sb.ID)

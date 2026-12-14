@@ -608,3 +608,13 @@ func TestRunInTheProcessModeBringsTheWorkOutOfTheFolder(t *testing.T) {
 		t.Errorf("--rm removed %v, want the sandbox of the run", killed)
 	}
 }
+
+// A sandbox that the daemon does not know at the kill of --rm is removed:
+// the run says so and keeps the status of its program.
+func TestRunWithRmTakesASandboxThatIsGoneAsRemoved(t *testing.T) {
+	c, _ := newStub(t, func(s *stub) { s.vanished = true })
+	o := c.run("run", "--rm", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 || strings.Contains(o.stderr, "removing the sandbox") || !strings.Contains(o.stderr, "is removed") {
+		t.Fatalf("status %d, want the 0 of the program and the line of the removal:\n%s", o.status, o.stderr)
+	}
+}
