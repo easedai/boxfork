@@ -208,7 +208,9 @@ func TestErrorsSayWhatHappened(t *testing.T) {
 
 	wrong := *c
 	wrong.Key = "abx_not_the_key_0000000000"
-	if _, err := wrong.List(ctx); !errors.As(err, &apiErr) || apiErr.Status != 401 || apiErr.Code != "unauthorized" {
+	// With the words of the daemon, which say where its key is.
+	if _, err := wrong.List(ctx); !errors.As(err, &apiErr) || apiErr.Status != 401 || apiErr.Code != "unauthorized" ||
+		!strings.HasPrefix(err.Error(), "the API key is not the key of this daemon") || !strings.Contains(err.Error(), "BOXFORK_API_KEY") {
 		t.Fatalf("a wrong key gave %v", err)
 	}
 	if _, err := c.Create(ctx, client.CreateOptions{GPU: 1}); !errors.As(err, &apiErr) || apiErr.Code != "gpu_unavailable" || apiErr.Message == "" {

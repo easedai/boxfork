@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/engine"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
@@ -1225,7 +1226,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	// counted against the limit nor held to it.
 	atLimit := func() error {
 		if max := m.cfg.MaxSandboxes; max > 0 && req.pool == "" && m.owned()+m.pending >= max {
-			return &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
+			return &LimitError{Msg: fmt.Sprintf("this host is at its limit of %s", count.Of(max, "sandbox", "sandboxes"))}
 		}
 		return nil
 	}

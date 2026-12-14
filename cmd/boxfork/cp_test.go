@@ -55,7 +55,7 @@ func TestCpCopiesADirectoryIntoASandbox(t *testing.T) {
 	if !strings.Contains(o.stderr, "4 files") {
 		t.Errorf("the person is not told what went in: %q", o.stderr)
 	}
-	if !strings.Contains(o.stderr, "1 entries") {
+	if !strings.Contains(o.stderr, "; 1 entry is not copied") {
 		t.Errorf("the person is not told what was left: %q", o.stderr)
 	}
 }
@@ -138,7 +138,7 @@ func TestCpCopiesADirectoryOutOfASandbox(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(out, ".git")); err == nil {
 		t.Error(".git came back without --with-git")
 	}
-	for _, want := range []string{"2 files", "1 entries", ".git"} {
+	for _, want := range []string{"2 files", "1 entry did not come back", "1 git repository did not come back"} {
 		if !strings.Contains(o.stderr, want) {
 			t.Errorf("the summary does not say %q: %q", want, o.stderr)
 		}
@@ -384,7 +384,7 @@ func TestCpOutOfARepositoryCopiesNothingWithoutWithGit(t *testing.T) {
 	if got := entriesOf(t, out); len(got) != 0 {
 		t.Errorf("the directory of the work holds %v, want nothing of the repository", got)
 	}
-	for _, want := range []string{"git repositories did not come back", "--with-git"} {
+	for _, want := range []string{"1 git repository did not come back", "--with-git"} {
 		if !strings.Contains(o.stderr, want) {
 			t.Errorf("the summary does not say %q: %q", want, o.stderr)
 		}

@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"boxfork/internal/count"
 	"boxfork/operator/api/v1alpha1"
 )
 
@@ -358,7 +359,7 @@ func (r *SandboxReconciler) saving(ctx context.Context, sb *v1alpha1.Sandbox, st
 			mv.Message = "the save failed and is tried again: " + why
 			return true, time.Second, nil
 		}
-		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("the files could not be saved in %d tries: %s", mv.Attempts, why))
+		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("the files could not be saved in %s: %s", count.Of(int(mv.Attempts), "try", "tries"), why))
 	}
 	if !now.Before(deadline) {
 		msg := "the node agent did not start the save"

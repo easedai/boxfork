@@ -387,19 +387,37 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (s *Server) auth(next http.HandlerFunc) http.Handler { return RequireKey(s.Key, next) }
+func (s *Server) auth(next http.HandlerFunc) http.Handler { return RequireKey(s.Key, WrongKey, next) }
+
+// WrongKey answers a request whose key is not the key of the daemon: where
+// the daemon keeps its key, and how a client gets it.
+const WrongKey = "the API key is not the key of this daemon. The daemon keeps its key in the file api-key of its data directory " +
+	"(--data-dir: /var/lib/boxfork when root runs the daemon, else ~/.boxfork of its user). Give that key to the client in BOXFORK_API_KEY"
+
+// noKey answers a request that carries no key at all.
+const noKey = "send the API key as \"Authorization: Bearer <key>\""
 
 // RequireKey lets a request through only if it carries the API key. An empty
-// key lets nothing through.
-func RequireKey(key string, next http.HandlerFunc) http.Handler {
+// key lets nothing through. wrong is the answer to a request with a key that
+// is not this one.
+//
+// Each wrong key gets the same answer in the same time: the message names
+// nothing of the key that was sent, and only whether a key was sent at all
+// chooses it, which the sender knows.
+func RequireKey(key, wrong string, next http.HandlerFunc) http.Handler {
 	want := sha256.Sum256([]byte(key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hashing first makes the comparison take the same time whatever the
 		// length of what was sent.
-		got := sha256.Sum256([]byte(KeyOf(r)))
+		sent := KeyOf(r)
+		got := sha256.Sum256([]byte(sent))
 		if key == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			msg := wrong
+			if sent == "" {
+				msg = noKey
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="boxfork"`)
-			WriteError(w, http.StatusUnauthorized, "unauthorized", "send the API key as \"Authorization: Bearer <key>\"")
+			WriteError(w, http.StatusUnauthorized, "unauthorized", msg)
 			return
 		}
 		next(w, r)

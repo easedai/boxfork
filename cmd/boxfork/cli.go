@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"boxfork/internal/client"
+	"boxfork/internal/count"
 	"boxfork/internal/mcp"
 	"boxfork/internal/sandbox"
 	"boxfork/internal/tools"
@@ -28,6 +29,14 @@ import (
 type exitError int
 
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// wrongLine is a command line that the flag package takes and that is wrong
+// all the same, such as two flags that cannot go together. Like a line that
+// the flag package refuses, it gives the status 2 and the syntax of the
+// command: nothing ran, and the person corrects the line.
+type wrongLine string
+
+func (e wrongLine) Error() string { return string(e) }
 
 // command is one client subcommand.
 type command struct {
@@ -892,10 +901,10 @@ func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error
 	}
 	left := ""
 	if t.skipped > 0 {
-		left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", t.skipped)
+		left = fmt.Sprintf("; %s not copied, because a symlink, a device, a pipe and a socket go nowhere", count.Of(t.skipped, "entry is", "entries are"))
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %d files, %d KiB%s\n",
-		from, to, id, len(t.files), (t.bytes+1023)/1024, left)
+	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %s, %d KiB%s\n",
+		from, to, id, count.Of(len(t.files), "file", "files"), (t.bytes+1023)/1024, left)
 	return nil
 }
 
@@ -908,7 +917,7 @@ func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string, lim
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %d files, %d KiB\n", from, id, to, sum.files, (sum.bytes+1023)/1024)
+	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %s, %d KiB\n", from, id, to, count.Of(sum.files, "file", "files"), (sum.bytes+1023)/1024)
 	sayCopyOut(os.Stderr, sum, lim)
 	return nil
 }
@@ -963,7 +972,13 @@ func runCommand(name string, args []string) error {
 	catch := append([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}, catchable(syscall.SIGHUP)...)
 	ctx, stop := signal.NotifyContext(context.Background(), catch...)
 	defer stop()
-	return whenStopped(ctx, name, cmd.run(ctx, c, plain, *asJSON))
+	err = whenStopped(ctx, name, cmd.run(ctx, c, plain, *asJSON))
+	var line wrongLine
+	if errors.As(err, &line) {
+		fmt.Fprintf(os.Stderr, "boxfork: %s\nusage: boxfork %s\n", line, cmd.usage)
+		return exitError(2)
+	}
+	return err
 }
 
 // whenStopped gives the one message of a command that a signal stopped:
@@ -1068,7 +1083,9 @@ func runMCP(args []string) error {
 		return errors.New("--max-gpus cannot be negative")
 	}
 	if *maxGPUs > 0 && opt.gpu > *maxGPUs {
-		return fmt.Errorf("--gpu %d is more than --max-gpus %d: the session's own sandbox could never start", opt.gpu, *maxGPUs)
+		// Two flags that cannot go together: a wrong line, as in runCommand.
+		fmt.Fprintf(os.Stderr, "boxfork: --gpu %d is more than --max-gpus %d: the session's own sandbox could never start\nusage: boxfork mcp [flags]\n", opt.gpu, *maxGPUs)
+		return exitError(2)
 	}
 	if *name == "" {
 		*name = os.Getenv("BOXFORK_SESSION")
@@ -1155,7 +1172,7 @@ func certificateLine(notAfter string, now time.Time) string {
 	case left <= 0:
 		return "ENDED on " + day + ": clients refuse it until it is renewed"
 	case left < endNear:
-		return fmt.Sprintf("ends on %s, in %d days: renew it", day, int(left.Hours()/24))
+		return fmt.Sprintf("ends on %s, in %s: renew it", day, count.Of(int(left.Hours()/24), "day", "days"))
 	default:
 		return "ends on " + day
 	}

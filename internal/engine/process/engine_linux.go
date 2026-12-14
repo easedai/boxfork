@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/engine"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
@@ -934,7 +935,7 @@ func (e *Engine) holdStill(b *Box) error {
 			if n > 3 {
 				running = append(running[:3], "...")
 			}
-			return fmt.Errorf("%d programs of the sandbox did not stop within %v, so its files were not saved; try again: %s", n, stopWithin, strings.Join(running, ", "))
+			return fmt.Errorf("%s of the sandbox did not stop within %v, so its files were not saved; try again: %s", count.Of(n, "program", "programs"), stopWithin, strings.Join(running, ", "))
 		}
 		<-time.After(stopPoll)
 	}

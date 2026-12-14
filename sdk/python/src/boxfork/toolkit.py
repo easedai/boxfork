@@ -26,6 +26,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 from ._api import older_daemon, unknown_field
 from ._http import Connection, sandbox_path
+from ._words import count
 from .errors import BoxforkError, APIError, NotFound
 
 #: The shapes tool definitions can be handed over in.
@@ -236,7 +237,7 @@ class Toolkit:
             if self.max_sandboxes > 0 and have + want > self.max_sandboxes:
                 starting = f", counting {self._reserved} being started now" if self._reserved else ""
                 return ToolResult(
-                    text=f"This session may have at most {self.max_sandboxes} sandboxes at once and has {have}{starting}. "
+                    text=f"This session may have at most {count(self.max_sandboxes, 'sandbox', 'sandboxes')} at once and has {have}{starting}. "
                          "Remove one with sandbox_kill first; sandbox_list shows them.",
                     is_error=True, code="limit_reached"), False
             held = sum(h.gpus for h in self._started.values()) + self._reserved_gpus

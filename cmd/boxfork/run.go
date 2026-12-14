@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"boxfork/internal/client"
+	"boxfork/internal/count"
 	"boxfork/internal/sandbox"
 )
 
@@ -578,6 +579,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
+	// The kind of session, which also says what a flag must not ask for:
+	// a line that is wrong is refused before the daemon is asked anything.
+	// Its directory is known when the sandbox is.
+	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
+	own, err := askedTerminal(&shell)
+	if err != nil {
+		return err
+	}
 	// Before anything is copied or made: the mode of the daemon decides
 	// where the program comes from and where the project goes.
 	info, err := c.Info(ctx)
@@ -619,13 +628,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			}
 			return err
 		}
-	}
-	// The kind of session, which also says what a flag must not ask for.
-	// Its directory is known when the sandbox is.
-	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
-	own, err := askedTerminal(&shell)
-	if err != nil {
-		return err
 	}
 	if missing := missingKeys(sp, opt.pass.env); len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "boxfork: %s is not given to the sandbox; pass it with --env %s if %s needs it, or let the program ask for its own login\n",
@@ -773,10 +775,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		shell.Cwd = work
 		left := ""
 		if project.skipped > 0 {
-			left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", project.skipped)
+			left = fmt.Sprintf("; %s not copied, because a symlink, a device, a pipe and a socket go nowhere", count.Of(project.skipped, "entry is", "entries are"))
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB%s\n",
-			from, work, sb.ID, len(project.files), (project.bytes+1023)/1024, left)
+		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %s, %d KiB%s\n",
+			from, work, sb.ID, count.Of(len(project.files), "file", "files"), (project.bytes+1023)/1024, left)
 		// The directory itself, before the files. The copy is one request
 		// for each file and the helper makes the directories of a path that
 		// arrives, so a project with no file would leave the sandbox with no
@@ -863,7 +865,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			sayKept(ctx, c, sb, !opt.noCopy, sum.gitStayed(), "the work could not come back, so the sandbox is kept", opt.out)
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
+		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %s, %d KiB\n", sb.ID, opt.out, count.Of(sum.files, "file", "files"), (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
 		// The copy read the directory of the work, so it is there whatever
 		// --no-copy says.
@@ -883,8 +885,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		return ran
 	}
 	keepSandbox = true
+	// Without --rm the sandbox is kept in any case, so what stayed in it is
+	// no reason to give.
 	why := "the sandbox is kept"
-	if stayed {
+	if stayed && opt.rm {
 		why = "the lines above say what did not come back, so the sandbox is kept and --rm did not remove it"
 	}
 	sayKept(ctx, c, sb, inWork, withGit, why, opt.out)

@@ -10,6 +10,7 @@ package api_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"boxfork/internal/apitest"
+	"boxfork/internal/sandbox"
 )
 
 // noSuch are ids and names of objects that do not exist.
@@ -90,9 +92,6 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 	c.call("GET", "/v1/sandboxes/{id}/files/list", at("/files/list?path="+filepath.Join(dir, "d")), req{}, 200)
 	c.call("DELETE", "/v1/sandboxes/{id}/files", at("/files?path="+filepath.Join(dir, "d")), req{}, 204)
 
-	upgrade := func(token string) http.Header {
-		return http.Header{"Connection": {"Upgrade"}, "Upgrade": {token}}
-	}
 	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["true"], "tty": false, "env": {"C": "3"}, "cwd": "/"}`, header: upgrade("boxfork-shell")}, 101)
 	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["true"], "cols": 80, "rows": 24}`, header: upgrade("boxfork-shell")}, 101)
 	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{}`}, 400)
@@ -118,6 +117,10 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 	c.call("POST", "/v1/pools", "/v1/pools", req{json: `{"image": "python:3.12", "size": 2, "network": false}`}, 200)
 	c.call("POST", "/v1/pools", "/v1/pools", req{json: `{"size": 0}`}, 400)
 	poolID := pool["id"].(string)
+	// This daemon runs without --allow-trusted.
+	c.notPermitted("POST", "/v1/sandboxes", "/v1/sandboxes", req{json: `{"isolation": "trusted"}`})
+	c.notPermitted("POST", "/v1/pools", "/v1/pools", req{json: `{"isolation": "trusted", "size": 1}`})
+	c.notPermitted("POST", "/v1/sandboxes/{id}/fork", at("/fork"), req{json: `{"isolation": "trusted"}`})
 	c.call("GET", "/v1/pools", "/v1/pools", req{}, 200)
 	c.call("GET", "/v1/pools/{id}", "/v1/pools/"+poolID, req{}, 200)
 	c.call("PATCH", "/v1/pools/{id}", "/v1/pools/"+poolID, req{json: `{"size": 1}`}, 200)
@@ -182,6 +185,9 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 		c.call(op.method, op.path, path, op.minimal(), 404)
 	}
 
+	wakesNotPermitted(t, c)
+	sessionsAtTheLimit(t, c)
+
 	for _, op := range f.operations() {
 		for _, status := range op.statuses() {
 			for _, mt := range op.mediaTypes(status) {
@@ -203,6 +209,100 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 		if !top[name] {
 			t.Errorf("the request schema %s has required fields, and no call here sends it without them", name)
 		}
+	}
+}
+
+// upgrade is the pair of headers of a request for a terminal session or a
+// port bridge.
+func upgrade(token string) http.Header {
+	return http.Header{"Connection": {"Upgrade"}, "Upgrade": {token}}
+}
+
+// on is a caller of another daemon, whose answers count with those of c.
+func (c *caller) on(d *apitest.Daemon) *caller {
+	srv := httptest.NewServer(d.Server.Handler())
+	c.t.Cleanup(srv.Close)
+	c.t.Cleanup(d.Close)
+	return &caller{t: c.t, f: c.f, base: srv.URL, seen: c.seen}
+}
+
+// notPermitted makes a call that the administrator of the daemon did not
+// permit, which is 403 with the code not_permitted and no other.
+func (c *caller) notPermitted(method, pattern, path string, r req) {
+	c.t.Helper()
+	body := c.call(method, pattern, path, r, http.StatusForbidden)
+	if code, _ := body["error"].(map[string]any)["code"].(string); code != "not_permitted" {
+		c.t.Errorf("%s %s: the code %q, want not_permitted", method, path, code)
+	}
+}
+
+// wakesNotPermitted holds the file for a trusted sandbox that was suspended,
+// on a daemon that was started again without --allow-trusted. That daemon
+// makes no container of the level now, so each route that wakes the sandbox
+// is refused, and the sandbox stays suspended with its files.
+func wakesNotPermitted(t *testing.T, c *caller) {
+	dir := t.TempDir()
+	before, err := apitest.NewWith(dir, apitest.Options{AllowTrusted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := c.on(before)
+	id := b.call("POST", "/v1/sandboxes", "/v1/sandboxes", req{json: `{"isolation": "trusted", "suspend_after_seconds": 60}`}, 201)["id"].(string)
+	at := func(path string) string { return "/v1/sandboxes/" + id + path }
+	snap := b.call("POST", "/v1/sandboxes/{id}/snapshot", at("/snapshot"), req{}, 201)["id"].(string)
+	before.Advance(2 * time.Minute)
+	if got := before.Manager.Reclaim(context.Background()); len(got) != 1 {
+		t.Fatalf("suspended %v, want %s", got, id)
+	}
+	after, err := apitest.NewWith(dir, apitest.Options{Engine: before.Engine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.on(after)
+	file := filepath.Join(dir, "a.txt")
+	a.notPermitted("POST", "/v1/sandboxes/{id}/exec", at("/exec"), req{json: `{"cmd": "true"}`})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/pause", at("/pause"), req{})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/resume", at("/resume"), req{})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/reset", at("/reset"), req{json: fmt.Sprintf(`{"snapshot": %q}`, snap)})
+	// The copies of a fork keep the level of the sandbox.
+	a.notPermitted("POST", "/v1/sandboxes/{id}/fork", at("/fork"), req{json: `{}`})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["true"]}`, header: upgrade("boxfork-shell")})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{header: upgrade("boxfork-port")})
+	a.notPermitted("GET", "/v1/sandboxes/{id}/files", at("/files?path="+file), req{})
+	a.notPermitted("PUT", "/v1/sandboxes/{id}/files", at("/files?path="+file), req{raw: []byte("x")})
+	a.notPermitted("DELETE", "/v1/sandboxes/{id}/files", at("/files?path="+file), req{})
+	a.notPermitted("GET", "/v1/sandboxes/{id}/files/stat", at("/files/stat?path="+file), req{})
+	a.notPermitted("GET", "/v1/sandboxes/{id}/files/list", at("/files/list?path="+dir), req{})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/files/mkdir", at("/files/mkdir"), req{json: fmt.Sprintf(`{"path": %q}`, file)})
+	a.notPermitted("POST", "/v1/sandboxes/{id}/files/rename", at("/files/rename"), req{json: fmt.Sprintf(`{"from": %q, "to": %q}`, file, file+".2")})
+	if got := a.call("GET", "/v1/sandboxes/{id}", at(""), req{}, 200); got["state"] != "suspended" {
+		t.Errorf("after the refusals the sandbox is %v, want suspended", got["state"])
+	}
+}
+
+// sessionsAtTheLimit holds the file for a sandbox at its limit of terminal
+// sessions and port bridges: one more of either is refused, with the time
+// after which a place can be free.
+func sessionsAtTheLimit(t *testing.T, c *caller) {
+	d, err := apitest.NewWith(t.TempDir(), apitest.Options{MaxSessions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.on(d)
+	id := l.call("POST", "/v1/sandboxes", "/v1/sandboxes", req{json: `{}`}, 201)["id"].(string)
+	// The one place, held by a session whose program runs until the daemon
+	// ends its sessions.
+	if _, err := d.Manager.Shell(context.Background(), id, sandbox.ShellRequest{Argv: []string{"sleep", "600"}}); err != nil {
+		t.Fatal(err)
+	}
+	at := func(path string) string { return "/v1/sandboxes/" + id + path }
+	l.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["true"]}`, header: upgrade("boxfork-shell")}, http.StatusTooManyRequests)
+	if got := l.header.Get("Retry-After"); got != "5" {
+		t.Errorf("a terminal session over the limit: Retry-After %q, want 5", got)
+	}
+	l.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/"+strconv.Itoa(listen(t))), req{header: upgrade("boxfork-port")}, http.StatusTooManyRequests)
+	if got := l.header.Get("Retry-After"); got != "5" {
+		t.Errorf("a port bridge over the limit: Retry-After %q, want 5", got)
 	}
 }
 
@@ -241,6 +341,8 @@ type caller struct {
 	// seen holds "METHOD PATH STATUS MEDIA-TYPE" of each answer.
 	seen  map[string]bool
 	calls int
+	// header holds the headers of the last answer.
+	header http.Header
 }
 
 // call sends a request, checks the answer against the file and wants the
@@ -281,6 +383,7 @@ func (c *caller) call(method, pattern, path string, r req, want int) map[string]
 			c.t.Fatalf("%s %s: %v", method, path, err)
 		}
 	}
+	c.header = resp.Header
 	if resp.StatusCode != want {
 		c.t.Fatalf("%s %s: status %d, want %d: %s", method, path, resp.StatusCode, want, got)
 	}

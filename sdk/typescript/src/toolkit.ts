@@ -8,6 +8,7 @@
  */
 import { BoxforkError, APIError, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, olderDaemon, sandboxPath, trimSlashes, unknownField } from "./http.js";
+import { count } from "./words.js";
 
 /** The shapes tool definitions can be handed over in. */
 export type ToolFormat = "openai" | "openai-responses" | "anthropic" | "gemini" | "raw";
@@ -261,7 +262,7 @@ export class Toolkit {
       const starting = this.reserved ? `, counting ${this.reserved} being started now` : "";
       return {
         full: new ToolResult(
-          `This session may have at most ${this.maxSandboxes} sandboxes at once and has ${have}${starting}. ` +
+          `This session may have at most ${count(this.maxSandboxes, "sandbox", "sandboxes")} at once and has ${have}${starting}. ` +
             "Remove one with sandbox_kill first; sandbox_list shows them.",
           undefined, true, "limit_reached"),
         overGPUs: false,

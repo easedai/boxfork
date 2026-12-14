@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"boxfork/internal/count"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
 	"boxfork/internal/sandbox"
@@ -709,7 +710,7 @@ func (k *Kit) writeFile(ctx context.Context, args json.RawMessage) Result {
 	if err != nil {
 		return explain(err)
 	}
-	return Result{Text: fmt.Sprintf("Wrote %d bytes to %s", n, a.Path), Data: map[string]any{"sandbox_id": a.SandboxID, "path": a.Path, "size": n}}
+	return Result{Text: fmt.Sprintf("Wrote %s to %s", count.Of(int(n), "byte", "bytes"), a.Path), Data: map[string]any{"sandbox_id": a.SandboxID, "path": a.Path, "size": n}}
 }
 
 func (k *Kit) snapshot(ctx context.Context, args json.RawMessage) Result {
@@ -766,7 +767,7 @@ func (k *Kit) fork(ctx context.Context, args json.RawMessage) Result {
 	}
 	ids := make([]string, len(f.Sandboxes))
 	var b strings.Builder
-	fmt.Fprintf(&b, "Made %d copies of %s, each with its files and none of its processes:\n", len(ids), a.SandboxID)
+	fmt.Fprintf(&b, "Made %s of %s, each with its files and none of its processes:\n", count.Of(len(ids), "copy", "copies"), a.SandboxID)
 	for i, sb := range f.Sandboxes {
 		ids[i] = sb.ID
 		b.WriteString(describe(sb) + "\n")

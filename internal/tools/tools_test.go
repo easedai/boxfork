@@ -183,9 +183,14 @@ func TestAWholeTask(t *testing.T) {
 	}
 	from := k.ok("sandbox_create", obj{"snapshot": snapID})
 	fork := k.ok("sandbox_fork", obj{"sandbox_id": id, "count": 2})
-	if len(fork.Created) != 2 {
-		t.Fatalf("fork created %v", fork.Created)
+	if len(fork.Created) != 2 || !strings.HasPrefix(fork.Text, "Made 2 copies of "+id) {
+		t.Fatalf("fork created %v: %q", fork.Created, fork.Text)
 	}
+	one := k.ok("sandbox_fork", obj{"sandbox_id": id, "count": 1})
+	if len(one.Created) != 1 || !strings.HasPrefix(one.Text, "Made 1 copy of "+id) {
+		t.Fatalf("a fork of one copy said %q", one.Text)
+	}
+	fork.Created = append(fork.Created, one.Created...)
 	list := k.ok("sandbox_list", obj{})
 	for _, want := range append([]string{id, from.Created[0]}, fork.Created...) {
 		if !strings.Contains(list.Text, want) {

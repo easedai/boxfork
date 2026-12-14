@@ -206,7 +206,7 @@ var operations = map[string]operation{
 	"GET /v1/gpus": {id: "listGPUs", tag: "GPU", summary: "List the GPUs of the host.",
 		answers: []answer{{status: 200, desc: "The GPUs, and the sandbox that holds each.", json: gpuList{}}}},
 	"POST /v1/sandboxes": {id: "createSandbox", tag: "Sandboxes", summary: "Create a sandbox.",
-		answers: []answer{{status: 201, desc: "The sandbox runs.", json: sandbox.Sandbox{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 201, desc: "The sandbox runs.", json: sandbox.Sandbox{}}}, errors: []int{400, 403, 404}},
 	"GET /v1/sandboxes": {id: "listSandboxes", tag: "Sandboxes", summary: "List the sandboxes.",
 		answers: []answer{{status: 200, desc: "The sandboxes.", json: sandboxList{}}}},
 	"GET /v1/sandboxes/{id}": {id: "getSandbox", tag: "Sandboxes", summary: "Get one sandbox.",
@@ -214,27 +214,27 @@ var operations = map[string]operation{
 	"DELETE /v1/sandboxes/{id}": {id: "killSandbox", tag: "Sandboxes", summary: "Kill a sandbox.",
 		answers: []answer{{status: 204, desc: "The sandbox is gone."}}, errors: []int{404}},
 	"POST /v1/sandboxes/{id}/pause": {id: "pauseSandbox", tag: "Sandboxes", summary: "Pause a sandbox.",
-		answers: []answer{{status: 200, desc: "The sandbox is paused.", json: sandbox.Sandbox{}}}, errors: []int{404}},
+		answers: []answer{{status: 200, desc: "The sandbox is paused.", json: sandbox.Sandbox{}}}, errors: []int{403, 404}},
 	"POST /v1/sandboxes/{id}/resume": {id: "resumeSandbox", tag: "Sandboxes", summary: "Resume a sandbox.",
-		answers: []answer{{status: 200, desc: "The sandbox runs.", json: sandbox.Sandbox{}}}, errors: []int{404}},
+		answers: []answer{{status: 200, desc: "The sandbox runs.", json: sandbox.Sandbox{}}}, errors: []int{403, 404}},
 	"POST /v1/sandboxes/{id}/timeout": {id: "setSandboxTimeout", tag: "Sandboxes", summary: "Set a new timeout.",
 		answers: []answer{{status: 200, desc: "The sandbox with its new timeout.", json: sandbox.Sandbox{}}}, errors: []int{400, 404}},
 	"POST /v1/sandboxes/{id}/exec": {id: "exec", tag: "Commands", summary: "Run a command.",
 		header: []queryParam{{name: BeatHeader, description: "With \"stream\": true, ask for an empty line after each 15 seconds without an event, which a proxy takes as traffic. Any value asks. The answer then has the header too, with the seconds of the beat."}},
 		answers: []answer{{status: 200, desc: "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs. With the header X-Boxfork-Beat, a line can also be empty.",
-			json: sandbox.Result{}, stream: event{}}}, errors: []int{400, 404, 409}},
+			json: sandbox.Result{}, stream: event{}}}, errors: []int{400, 403, 404, 409}},
 	"POST /v1/sandboxes/{id}/shell": {id: "openShell", tag: "Terminals", summary: "Open a terminal in a sandbox.", upgrade: ShellUpgrade,
 		answers: []answer{{status: 101, desc: "The connection is now the terminal session. It carries frames in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#the-frames gives the frames."}},
-		errors:  []int{400, 404}},
+		errors:  []int{400, 403, 404, 429}},
 	"POST /v1/sandboxes/{id}/ports/{port}": {id: "openPort", tag: "Ports", summary: "Open a connection to a port of a sandbox.", upgrade: PortUpgrade,
 		answers: []answer{{status: 101, desc: "The connection now carries the bytes of the port in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#what-the-connection-carries gives it."}},
-		errors:  []int{400, 404, 502}},
+		errors:  []int{400, 403, 404, 429, 502}},
 	"POST /v1/sandboxes/{id}/snapshot": {id: "createSnapshot", tag: "Snapshots", summary: "Create a snapshot.",
 		answers: []answer{{status: 201, desc: "The snapshot.", json: sandbox.Snapshot{}}}, errors: []int{404}},
 	"POST /v1/sandboxes/{id}/fork": {id: "forkSandbox", tag: "Snapshots", summary: "Fork a sandbox.",
-		answers: []answer{{status: 201, desc: "The snapshot of the fork and the new sandboxes.", json: sandbox.Fork{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 201, desc: "The snapshot of the fork and the new sandboxes.", json: sandbox.Fork{}}}, errors: []int{400, 403, 404}},
 	"POST /v1/sandboxes/{id}/reset": {id: "resetSandbox", tag: "Snapshots", summary: "Put a sandbox back to the files of a snapshot.",
-		answers: []answer{{status: 200, desc: "The sandbox, with the files of the snapshot.", json: sandbox.Sandbox{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 200, desc: "The sandbox, with the files of the snapshot.", json: sandbox.Sandbox{}}}, errors: []int{400, 403, 404}},
 	"GET /v1/snapshots": {id: "listSnapshots", tag: "Snapshots", summary: "List the snapshots.",
 		answers: []answer{{status: 200, desc: "The snapshots.", json: snapshotList{}}}},
 	"GET /v1/snapshots/{id}": {id: "getSnapshot", tag: "Snapshots", summary: "Get one snapshot.",
@@ -251,7 +251,7 @@ var operations = map[string]operation{
 		answers: []answer{
 			{status: 200, desc: "A pool of that start and shape exists, and now has the size of the request.", json: sandbox.Pool{}},
 			{status: 201, desc: "A new pool.", json: sandbox.Pool{}},
-		}, errors: []int{400}},
+		}, errors: []int{400, 403}},
 	"GET /v1/pools": {id: "listPools", tag: "Pools", summary: "List the pools.",
 		answers: []answer{{status: 200, desc: "The pools.", json: poolList{}}}},
 	"GET /v1/pools/{id}": {id: "getPool", tag: "Pools", summary: "Get one pool.",
@@ -261,20 +261,20 @@ var operations = map[string]operation{
 	"DELETE /v1/pools/{id}": {id: "deletePool", tag: "Pools", summary: "Delete a pool.",
 		answers: []answer{{status: 204, desc: "The pool and its waiting sandboxes are gone."}}, errors: []int{404}},
 	"GET /v1/sandboxes/{id}/files": {id: "readFile", tag: "Files", summary: "Download a file.", query: []queryParam{pathQuery, withinQuery},
-		answers: []answer{{status: 200, desc: "The content of the file.", binary: true}}, errors: []int{400, 404}},
+		answers: []answer{{status: 200, desc: "The content of the file.", binary: true}}, errors: []int{400, 403, 404}},
 	"PUT /v1/sandboxes/{id}/files": {id: "writeFile", tag: "Files", summary: "Upload a file.", body: "binary",
 		query:   []queryParam{pathQuery, {name: "mode", description: "The permission bits of the file, in octal, for example 644 or 755."}},
-		answers: []answer{{status: 200, desc: "The file is written.", json: fileWritten{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 200, desc: "The file is written.", json: fileWritten{}}}, errors: []int{400, 403, 404}},
 	"DELETE /v1/sandboxes/{id}/files": {id: "removeFile", tag: "Files", summary: "Remove a file or a directory.", query: []queryParam{pathQuery},
-		answers: []answer{{status: 204, desc: "The path is gone."}}, errors: []int{400, 404}},
+		answers: []answer{{status: 204, desc: "The path is gone."}}, errors: []int{400, 403, 404}},
 	"GET /v1/sandboxes/{id}/files/stat": {id: "statFile", tag: "Files", summary: "Describe one path.", query: []queryParam{pathQuery},
-		answers: []answer{{status: 200, desc: "The path.", json: entry{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 200, desc: "The path.", json: entry{}}}, errors: []int{400, 403, 404}},
 	"GET /v1/sandboxes/{id}/files/list": {id: "listDirectory", tag: "Files", summary: "List a directory.", query: []queryParam{pathQuery, withinQuery},
-		answers: []answer{{status: 200, desc: "The entries of the directory.", json: entryList{}}}, errors: []int{400, 404}},
+		answers: []answer{{status: 200, desc: "The entries of the directory.", json: entryList{}}}, errors: []int{400, 403, 404}},
 	"POST /v1/sandboxes/{id}/files/mkdir": {id: "makeDirectory", tag: "Files", summary: "Make a directory.",
-		answers: []answer{{status: 204, desc: "The directory exists."}}, errors: []int{400, 404}},
+		answers: []answer{{status: 204, desc: "The directory exists."}}, errors: []int{400, 403, 404}},
 	"POST /v1/sandboxes/{id}/files/rename": {id: "renameFile", tag: "Files", summary: "Move a file or a directory.",
-		answers: []answer{{status: 204, desc: "The path is moved."}}, errors: []int{400, 404}},
+		answers: []answer{{status: 204, desc: "The path is moved."}}, errors: []int{400, 403, 404}},
 	"GET /v1/tools": {id: "listTools", tag: "Tools", summary: "List the tools for a model.",
 		answers: []answer{{status: 200, desc: "The tools, each with the JSON Schema of its arguments.", json: toolList{}}}},
 	"POST /v1/tools/{name}": {id: "callTool", tag: "Tools", summary: "Do one tool call.", body: "tool",
@@ -288,8 +288,10 @@ var tags = []string{"Info", "Sandboxes", "Commands", "Terminals", "Ports", "File
 var errorAnswers = map[int]string{
 	400: "The request is not valid.",
 	401: "The API key is missing or wrong.",
+	403: "The request is not permitted: the administrator of the daemon did not permit it, or the sandbox does not permit the file operation.",
 	404: "The object, the tool or the file does not exist.",
 	409: "The state of the object does not permit the request.",
+	429: "The daemon or the sandbox is at a limit.",
 	502: "Nothing in the sandbox listens on the port.",
 }
 
@@ -564,8 +566,16 @@ func errorResponses() obj {
 	var out obj
 	for _, status := range slices.Sorted(maps.Keys(errorAnswers)) {
 		r := obj{{"description", errorAnswers[status]}}
-		if status == 401 {
+		switch status {
+		case 401:
 			r = append(r, kv{"headers", obj{{"WWW-Authenticate", obj{{"required", true}, {"schema", obj{{"type", "string"}, {"enum", []string{`Bearer realm="boxfork"`}}}}}}}})
+		case 429:
+			// Only a limit that a client can wait out gives the time. On
+			// Kubernetes a full list of the exec policy gives 429 without it.
+			r = append(r, kv{"headers", obj{{"Retry-After", obj{
+				{"description", "The seconds to wait before the request can succeed. A sandbox at its limit of terminal sessions and port bridges gives it."},
+				{"schema", obj{{"type", "integer"}, {"minimum", 1}}},
+			}}}})
 		}
 		out = append(out, kv{strconv.Itoa(status), append(r, kv{"content", content})})
 	}

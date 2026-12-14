@@ -640,8 +640,11 @@ class TestLifecycle(Base):
         self.assertTrue(sid)
 
     def test_connection_errors(self):
-        with self.assertRaises(Unauthorized):
+        with self.assertRaises(Unauthorized) as refused:
             self.Sandbox.list(api_key="abx_not_the_key_0000000000")
+        # The words of the daemon, which say where its key is.
+        self.assertTrue(str(refused.exception).startswith("the API key is not the key of this daemon"), refused.exception)
+        self.assertIn("BOXFORK_API_KEY", str(refused.exception))
         with self.assertRaises(DaemonUnreachable) as raised:
             self.Sandbox.list(url="http://127.0.0.1:1")
         self.assertIn("boxfork serve", str(raised.exception))
@@ -2144,7 +2147,9 @@ class TestToolkitRules(Base):
                 self.assertTrue(r.is_error)
                 self.assertNotEqual(r.code, "limit_reached", r.text)
         self.assertFalse(kit.run_tool("sandbox_create", {}).is_error)
-        self.assertEqual(kit.run_tool("sandbox_create", {}).code, "limit_reached")
+        over = kit.run_tool("sandbox_create", {})
+        self.assertEqual(over.code, "limit_reached")
+        self.assertTrue(over.text.startswith("This session may have at most 1 sandbox at once and has 1."), over.text)
 
     def test_the_cap_cannot_be_spelt_around(self):
         kit = self.kit(max_sandboxes=3)

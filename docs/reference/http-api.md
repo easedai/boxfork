@@ -514,6 +514,7 @@ This route pauses a sandbox. The request has no body. Status: 200 with the sandb
 - The timeout clock stops. The answer has no `expires_at`.
 - If the sandbox is paused, the daemon changes nothing and returns the sandbox.
 - If the sandbox is suspended, the daemon wakes it first.
+- A trusted sandbox that is suspended on a daemon without `--allow-trusted` gives 403 with `not_permitted`. It stays suspended.
 - A paused sandbox refuses commands and file operations with `sandbox_paused`.
 
 ```sh
@@ -541,6 +542,7 @@ This route resumes a paused sandbox. The request has no body. Status: 200 with t
 - The timeout clock starts again with the time that was left. The minimum is 1 second.
 - If the sandbox is not paused, the daemon changes nothing and returns the sandbox.
 - If the sandbox is suspended, the daemon wakes it. Use this route to wake a sandbox before you need it.
+- A trusted sandbox that is suspended on a daemon without `--allow-trusted` gives 403 with `not_permitted`. It stays suspended.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $BOXFORK_API_KEY" \
@@ -612,6 +614,7 @@ Status codes:
 |---|---|---|
 | 200 | | The daemon ran the command, or started the stream. A command that fails also gives 200. |
 | 400 | `invalid_request` | A field is wrong. |
+| 403 | `not_permitted` | The sandbox is trusted and suspended, and the daemon runs without `--allow-trusted` now. The sandbox stays suspended, with its files. |
 | 404 | `sandbox_not_found` | The sandbox does not exist, or it ended while the command ran. |
 | 409 | `sandbox_paused` | The sandbox is paused. |
 | 409 | `sandbox_reset` | A reset of the sandbox stopped the command. |
@@ -935,6 +938,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
 | 400 | `invalid_request` | A size is below 0 or above 65535, a field is not known, or `env` sets a variable that the daemon sets. |
 | 401 | `unauthorized` | The API key is absent or wrong. |
+| 403 | `not_permitted` | The sandbox is trusted and suspended, and the daemon runs without `--allow-trusted` now. The sandbox stays suspended, with its files. |
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
@@ -1103,6 +1107,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
 | 400 | `invalid_request` | `{port}` is not a whole number from 1 to 65535, or the body has a field in it. The daemon starts nothing. |
 | 401 | `unauthorized` | The API key is absent or wrong. |
+| 403 | `not_permitted` | The sandbox is trusted and suspended, and the daemon runs without `--allow-trusted` now. The sandbox stays suspended, with its files. |
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
@@ -1176,6 +1181,7 @@ Connection: Upgrade
 
 All file routes take a path in the sandbox. Give an absolute path.
 If the sandbox is suspended, the daemon wakes it first. A paused sandbox gives 409 with `sandbox_paused`.
+A trusted sandbox that is suspended on a daemon without `--allow-trusted` gives 403 with `not_permitted`. It stays suspended.
 
 A file route can give the error codes `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument` and `io_error`.
 See [Errors](#errors) for their status codes.
@@ -1451,7 +1457,7 @@ Status codes:
 |---|---|---|
 | 201 | | All forks run. |
 | 400 | `invalid_request` | A field is wrong. Also: the request asks for `trusted`, and the original is not a trusted sandbox. The daemon saves no file. |
-| 403 | `not_permitted` | The forks are trusted, and the daemon runs without `--allow-trusted`. Give `"isolation": "gvisor"` for forks under gVisor. |
+| 403 | `not_permitted` | The forks are trusted, and the daemon runs without `--allow-trusted`. Give `"isolation": "gvisor"` for forks under gVisor. A fork of a trusted sandbox is trusted unless the request gives `isolation`. |
 | 404 | `sandbox_not_found` | The sandbox does not exist. |
 | 409 | `gpu_unavailable` | Each fork needs a free GPU that matches the original request, unless the request gives a count without a model or memory requirement. |
 | 429 | `limit_reached` | The forks go above the `--max-sandboxes` limit. |
@@ -1536,7 +1542,7 @@ Status codes:
 |---|---|---|
 | 200 | | The sandbox runs on the snapshot. The answer is the sandbox object. |
 | 400 | `invalid_request` | `snapshot` is missing, or a field is wrong. Also: the sandbox is trusted, and the snapshot is not a snapshot of a trusted sandbox. |
-| 403 | `not_permitted` | The sandbox is trusted, and the daemon runs without `--allow-trusted` now. The sandbox keeps its container. |
+| 403 | `not_permitted` | The sandbox is trusted, and the daemon runs without `--allow-trusted` now. The sandbox keeps its container, or stays suspended with its files. |
 | 404 | `sandbox_not_found` | The sandbox does not exist. |
 | 404 | `snapshot_not_found` | The snapshot does not exist, or its files are gone. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |

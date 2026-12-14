@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/sandbox"
 	"boxfork/internal/tools"
 )
@@ -149,13 +150,6 @@ func decodeData(data any, v any) error {
 	return json.Unmarshal(raw, v)
 }
 
-func plural(n int, what string) string {
-	if n == 1 {
-		return "1 " + what
-	}
-	return fmt.Sprintf("%d %ss", n, what)
-}
-
 // refused is the result for a call the daemon would not or could not take.
 func refused(err error) tools.Result {
 	var coded interface{ ErrorCode() string }
@@ -193,13 +187,13 @@ func (s *Session) reserve(want claim) (full *tools.Result, overGPUs bool) {
 		}
 		return &tools.Result{
 			IsError: true, Code: "limit_reached",
-			Text: fmt.Sprintf("This session may have at most %d sandboxes at once and has %d%s. Remove one with sandbox_kill first; sandbox_list shows them.", s.MaxSandboxes, have, starting),
+			Text: fmt.Sprintf("This session may have at most %s at once and has %d%s. Remove one with sandbox_kill first; sandbox_list shows them.", count.Of(s.MaxSandboxes, "sandbox", "sandboxes"), have, starting),
 		}, false
 	}
 	gpus := s.heldGPUs() + s.claimed.gpus
 	if s.MaxGPUs > 0 && want.gpus > 0 && gpus+want.gpus > s.MaxGPUs {
 		var b strings.Builder
-		fmt.Fprintf(&b, "This session may hold at most %s at once, and its sandboxes hold %d", plural(s.MaxGPUs, "GPU"), gpus)
+		fmt.Fprintf(&b, "This session may hold at most %s at once, and its sandboxes hold %d", count.Of(s.MaxGPUs, "GPU", "GPUs"), gpus)
 		if s.claimed.gpus > 0 {
 			fmt.Fprintf(&b, ", counting %d for sandboxes being started now", s.claimed.gpus)
 		}
@@ -207,7 +201,7 @@ func (s *Session) reserve(want claim) (full *tools.Result, overGPUs bool) {
 		var holders []string
 		for id, h := range s.started {
 			if h.gpus > 0 {
-				holders = append(holders, fmt.Sprintf("%s (%s)", id, plural(h.gpus, "GPU")))
+				holders = append(holders, fmt.Sprintf("%s (%s)", id, count.Of(h.gpus, "GPU", "GPUs")))
 			}
 		}
 		sort.Strings(holders)

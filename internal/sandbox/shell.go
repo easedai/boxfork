@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
 )
@@ -309,7 +310,7 @@ func (m *Manager) takeSession(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if n := m.sessionsIn[id]; n >= m.cfg.MaxSessions {
-		return &LimitError{Msg: fmt.Sprintf("the sandbox has %d terminal sessions and port bridges open, the most that one sandbox may have, as each is a process in it (--max-sessions); close one first. A session that just closed gives its place back within a few seconds, once its processes in the sandbox are gone", n),
+		return &LimitError{Msg: fmt.Sprintf("the sandbox has %s open, the most that one sandbox may have, as each is a process in it (--max-sessions); close one first. A session that just closed gives its place back within a few seconds, once its processes in the sandbox are gone", count.Of(n, "terminal session or port bridge", "terminal sessions and port bridges")),
 			RetryAfter: sessionRetry}
 	}
 	if m.sessionsIn == nil {

@@ -452,7 +452,7 @@ func TestTheCopyInSaysWhatWentInAndWhatWasLeft(t *testing.T) {
 		t.Fatalf("the run: %+v", o)
 	}
 	line := firstLineWith(o.stderr, "copying")
-	for _, want := range []string{"4 files", "KiB", "1 entries", "not copied"} {
+	for _, want := range []string{"4 files", "KiB", "; 1 entry is not copied"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the line of the copy %q does not say %q", line, want)
 		}

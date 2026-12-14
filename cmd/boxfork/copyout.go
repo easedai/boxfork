@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"boxfork/internal/client"
+	"boxfork/internal/count"
 )
 
 // Everything that comes out of a sandbox onto the disk of the person goes
@@ -414,7 +415,7 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 	t.used += n
 	switch {
 	case cerr != nil && p.late.Load():
-		return t.stop("%s stopped after %d bytes, and nothing more arrived for %v", shown(from), n, t.lim.stall)
+		return t.stop("%s stopped after %s, and nothing more arrived for %v", shown(from), count.Of(int(n), "byte", "bytes"), t.lim.stall)
 	case cerr != nil:
 		return t.stop("%s could not be copied: %s", shown(from), shown(cerr.Error()))
 	case n > left:
@@ -422,9 +423,9 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 	case e.Size >= 0 && n > e.Size:
 		// The size of the listing is a claim of the sandbox, and the bytes
 		// that arrive are what the copy counts.
-		return t.stop("%s sent more than the %d bytes that the sandbox said: %d bytes arrived", shown(from), e.Size, n)
+		return t.stop("%s sent more than the %s that the sandbox said: %s arrived", shown(from), count.Of(int(e.Size), "byte", "bytes"), count.Of(int(n), "byte", "bytes"))
 	case body.Size >= 0 && n != body.Size:
-		return t.stop("%s was cut short: %d of %d bytes arrived", shown(from), n, body.Size)
+		return t.stop("%s was cut short: %d of %s arrived", shown(from), n, count.Of(int(body.Size), "byte", "bytes"))
 	}
 	t.sum.files++
 	t.sum.bytes += n
@@ -508,13 +509,13 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	}
 	switch {
 	case cerr != nil && p.late.Load():
-		return fmt.Errorf("%s of the sandbox stopped after %d bytes, and nothing more arrived for %v", shown(from), n, lim.stall)
+		return fmt.Errorf("%s of the sandbox stopped after %s, and nothing more arrived for %v", shown(from), count.Of(int(n), "byte", "bytes"), lim.stall)
 	case cerr != nil:
 		return fmt.Errorf("copying %s of the sandbox: %s", shown(from), shown(cerr.Error()))
 	case n > lim.bytes:
 		return fmt.Errorf("%s of the sandbox is above %s, which is the most that one copy writes", shown(from), inUnits(lim.bytes))
 	case body.Size >= 0 && n != body.Size:
-		return fmt.Errorf("the copy of %s was cut short: %d of %d bytes arrived", shown(from), n, body.Size)
+		return fmt.Errorf("the copy of %s was cut short: %d of %s arrived", shown(from), n, count.Of(int(body.Size), "byte", "bytes"))
 	}
 	if err := os.Rename(tmpName, to); err != nil {
 		// os.Rename answers a directory in the way with this error, on each
@@ -612,7 +613,7 @@ func inUnits(n int64) string {
 	case n >= 1<<10:
 		return fmt.Sprintf("%d KiB", n>>10)
 	}
-	return fmt.Sprintf("%d bytes", n)
+	return count.Of(int(n), "byte", "bytes")
 }
 
 // sayCopyOut writes what did not come back and what the person must know
@@ -620,20 +621,20 @@ func inUnits(n int64) string {
 // directory belongs to the command, which says it in its own words.
 func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
 	if sum.skipped > 0 {
-		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: a symlink, a device, a pipe and a socket go nowhere\n",
-			sum.skipped, named(sum.left))
+		fmt.Fprintf(w, "boxfork: %s did not come back%s: a symlink, a device, a pipe and a socket go nowhere\n",
+			count.Of(sum.skipped, "entry", "entries"), named(sum.left))
 	}
 	if sum.unprinted > 0 {
-		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: each name holds a control character, which a terminal of this machine would read as a command, or it is not UTF-8, which the listing of the sandbox cannot give; boxfork cp does not bring them out either\n",
-			sum.unprinted, named(sum.unprintedAt))
+		fmt.Fprintf(w, "boxfork: %s did not come back%s: each name holds a control character, which a terminal of this machine would read as a command, or it is not UTF-8, which the listing of the sandbox cannot give; boxfork cp does not bring them out either\n",
+			count.Of(sum.unprinted, "entry", "entries"), named(sum.unprintedAt))
 	}
 	if sum.git > 0 {
-		fmt.Fprintf(w, "boxfork: %d git repositories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
-			sum.git, named(sum.gitAt))
+		fmt.Fprintf(w, "boxfork: %s did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
+			count.Of(sum.git, "git repository", "git repositories"), named(sum.gitAt))
 	}
 	if sum.head > 0 {
-		fmt.Fprintf(w, "boxfork: %d entries named HEAD did not come back%s: git takes a directory that holds a HEAD for a repository, and it runs the programs that the config of one names; --with-git brings them out\n",
-			sum.head, named(sum.headAt))
+		fmt.Fprintf(w, "boxfork: %s named HEAD did not come back%s: git takes a directory that holds a HEAD for a repository, and it runs the programs that the config of one names; --with-git brings them out\n",
+			count.Of(sum.head, "entry", "entries"), named(sum.headAt))
 	}
 	if lim.git && sum.gitBack {
 		fmt.Fprint(w, "boxfork: --with-git brought the git repositories out of the sandbox: read the config and the hooks of each one before you run git in that directory, because git runs the programs they name\n")

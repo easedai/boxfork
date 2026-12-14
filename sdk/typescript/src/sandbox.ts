@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { BoxforkError, fromResponse, NotFound } from "./errors.js";
 import { BEAT_HEADER, Connection, type ConnectionOptions, NO_LIMIT, NODE_LIMIT, sandboxPath, untimedFetch } from "./http.js";
 import { forward, openPort, type PortForward, type PortStream } from "./ports.js";
+import { count } from "./words.js";
 
 /** A GPU of the host. */
 export interface GPU {
@@ -337,7 +338,7 @@ export class Files {
       throw new BoxforkError(`the download of ${path} was cut short`);
     }
     if (want !== null && data.length !== Number(want)) {
-      throw new BoxforkError(`the download of ${path} was cut short: ${data.length} of ${want} bytes arrived`);
+      throw new BoxforkError(`the download of ${path} was cut short: ${data.length} of ${count(Number(want), "byte", "bytes")} arrived`);
     }
     return data;
   }
@@ -387,7 +388,7 @@ export class Files {
       }
       const size = (await statLocal(tmp)).size;
       if (want !== null && size !== Number(want)) {
-        throw new BoxforkError(`the download of ${path} was cut short: ${size} of ${want} bytes arrived`);
+        throw new BoxforkError(`the download of ${path} was cut short: ${size} of ${count(Number(want), "byte", "bytes")} arrived`);
       }
       await rename(tmp, localPath);
       return size;
@@ -664,7 +665,7 @@ export class Pool {
       if (pool.ready >= pool.size) return pool;
       if (pool.lastError) throw new BoxforkError("the pool's sandboxes cannot be started: " + pool.lastError);
       if (performance.now() >= deadline) {
-        throw new DOMException(`pool ${pool.id} has ${pool.ready} of ${pool.size} sandboxes ready after ${timeout} seconds`, "TimeoutError");
+        throw new DOMException(`pool ${pool.id} has ${pool.ready} of ${count(pool.size, "sandbox", "sandboxes")} ready after ${count(timeout, "second", "seconds")}`, "TimeoutError");
       }
       await new Promise((ok) => setTimeout(ok, POOL_POLL));
     }

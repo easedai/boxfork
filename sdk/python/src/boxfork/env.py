@@ -37,6 +37,7 @@ from ._ahttp import AsyncConnection
 from ._api import SandboxInfo
 from ._http import Connection
 from .aio import AsyncSandbox
+from ._words import count
 from .errors import BoxforkError, LeftBehind, NotFound
 from .sandbox import Sandbox
 
@@ -72,8 +73,8 @@ class ResetFailed(BoxforkError):
     """
 
     def __init__(self, errors: Mapping[int, BaseException], observations: Sequence[Any]):
-        super().__init__("the reset of %d of %d environments failed: %s" % (
-            len(errors), len(observations), "; ".join("%d: %r" % (i, e) for i, e in sorted(errors.items()))))
+        super().__init__("the reset of %d of %s failed: %s" % (
+            len(errors), count(len(observations), "environment", "environments"), "; ".join("%d: %r" % (i, e) for i, e in sorted(errors.items()))))
         #: The error of each environment that did not reset, by its index.
         self.errors = dict(errors)
         #: The first observation of each environment that reset, by its
@@ -351,7 +352,7 @@ class VecEnv:
         self._open()
         actions = list(actions)
         if len(actions) != len(self.envs):
-            raise ValueError("give one action for each of the %d environments; got %d" % (len(self.envs), len(actions)))
+            raise ValueError("give %s, one for each environment; got %d" % (count(len(self.envs), "action", "actions"), len(actions)))
         which = [i for i, env in enumerate(self.envs) if env.running]
 
         def one(i: int) -> Step:
@@ -565,7 +566,7 @@ class AsyncVecEnv:
         self._open()
         actions = list(actions)
         if len(actions) != len(self.envs):
-            raise ValueError("give one action for each of the %d environments; got %d" % (len(self.envs), len(actions)))
+            raise ValueError("give %s, one for each environment; got %d" % (count(len(self.envs), "action", "actions"), len(actions)))
         which = [i for i, env in enumerate(self.envs) if env.running]
         limit = asyncio.Semaphore(self._workers)
 

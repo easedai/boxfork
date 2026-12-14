@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/engine"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
@@ -158,7 +159,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		}
 		if kept+m.snapsPending >= max {
 			m.mu.Unlock()
-			return nil, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d snapshots; delete one first", max)}
+			return nil, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %s; delete one first", count.Of(max, "snapshot", "snapshots"))}
 		}
 		m.snapsPending++
 		counted = true
