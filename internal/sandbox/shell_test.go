@@ -1032,7 +1032,7 @@ func TestASessionTheEngineCouldNotHandOverLeavesNoProgram(t *testing.T) {
 		t.Fatal("the session opened")
 	}
 	calls := e.eng.HangUps()
-	if len(calls) != 1 || calls[0].Container != containerOf(t, e, sb.ID) || !strings.HasPrefix(calls[0].Mark, SessionEnv+"=term_") {
+	if len(calls) != 1 || calls[0].Container != containerOf(t, e, sb.ID) || !strings.HasPrefix(calls[0].Mark, SessionEnv+"="+guest.TermMark) {
 		t.Fatalf("the daemon sent %+v, want one hangup of the session in %s", calls, sb.ID)
 	}
 }

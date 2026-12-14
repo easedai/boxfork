@@ -296,6 +296,18 @@ type NoSessions interface {
 	NoSessions() string
 }
 
+// TerminalRules is an engine that keeps the rules of a terminal for the
+// program of ExecTTY itself (decision 44): the program gets SIGHUP and then
+// SIGCONT when the stream closes, and the foreground of its terminal gets
+// SIGHUP when the program ends. A terminal of Linux whose far end the
+// daemon holds keeps them, as does the session command of the helper.
+//
+// On any other engine the manager starts the program under the helper's
+// term command, which keeps the rules in the sandbox.
+type TerminalRules interface {
+	KeepsTerminalRules()
+}
+
 // SnapshotCheck is an engine that can say for itself whether a snapshot of
 // a sandbox holds what the sandbox wrote. An engine whose snapshot is a
 // copy it makes itself knows; one that hands the work to another program

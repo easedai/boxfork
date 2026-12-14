@@ -225,6 +225,10 @@ type record struct {
 	connGate   chan struct{}
 	noConnIn   string
 	openFailed time.Time
+	// leaderIn is the container whose helper was asked whether it has the
+	// term command, and hasLeader its answer: see leadsTerminal.
+	leaderIn  string
+	hasLeader bool
 	// frozen counts what has the engine freeze the sandbox's container
 	// while its state stays running: a snapshot, and a pause until it is
 	// marked. thawedAt is when the container last came out of a freeze.

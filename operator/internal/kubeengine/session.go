@@ -150,6 +150,11 @@ func (e *Engine) NoSessions() string {
 	return ""
 }
 
+// KeepsTerminalRules says that this engine keeps the rules of a terminal for
+// a session (engine.TerminalRules): the session command of the helper gives
+// the program its terminal and keeps them in the pod.
+func (e *Engine) KeepsTerminalRules() {}
+
 var kubeVersion = regexp.MustCompile(`^v?1\.(\d+)`)
 
 // kubeMinor reads the minor version of Kubernetes 1 from a version such as

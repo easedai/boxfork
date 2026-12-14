@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,8 +168,13 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	if rows == 0 {
 		rows = DefaultRows
 	}
-	// The name of this session, which HangUp looks for later.
+	// The name of this session, which HangUp looks for later. The name of
+	// a session on a terminal says so: its hangup goes to the leader of the
+	// terminal alone (decision 44).
 	mark := randID("term_")
+	if req.Terminal {
+		mark = randID(guest.TermMark)
+	}
 	env := make([]string, 0, len(req.Env)+2)
 	env = append(env, SessionEnv+"="+mark)
 	// A program on a terminal draws with the sequences of a terminal type,
@@ -182,10 +188,18 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 
 	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
 	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
-		if req.Terminal {
-			return m.cfg.Engine.ExecTTY(ctx, containerID, spec, cols, rows)
+		if !req.Terminal {
+			return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
 		}
-		return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
+		lead, err := m.leadsTerminal(ctx, id, containerID)
+		if err != nil {
+			return nil, err
+		}
+		s := spec
+		if lead {
+			s.Argv = append([]string{guest.Path, "term", "--"}, argv...)
+		}
+		return m.cfg.Engine.ExecTTY(ctx, containerID, s, cols, rows)
 	})
 	if err != nil {
 		return nil, err
@@ -211,6 +225,46 @@ func (m *Manager) sessionsOpen() error {
 		}
 	}
 	return nil
+}
+
+// termVersion is the first build of the helper with the term command.
+const termVersion = 9
+
+// leadsTerminal says whether the program of a terminal session in
+// containerID starts under the helper's term command, which keeps the rules
+// of a terminal for it (decision 44). It does on an engine that does not
+// keep them itself, such as Docker, in a sandbox whose helper has the
+// command. A helper of an earlier build does not: there the program starts
+// as it did, and that helper sends the hangup of the daemon to each process
+// of the session, whatever its mark says.
+//
+// The helper is asked once for each container of the sandbox. A helper that
+// does not answer gets no session: the hangup of a session on a terminal
+// goes to the leader of the terminal alone, and a program that started
+// without one would get none.
+func (m *Manager) leadsTerminal(ctx context.Context, id, containerID string) (bool, error) {
+	if _, ok := m.cfg.Engine.(engine.TerminalRules); ok {
+		return false, nil
+	}
+	m.mu.Lock()
+	if rec, ok := m.boxes[id]; ok && rec.leaderIn == containerID {
+		has := rec.hasLeader
+		m.mu.Unlock()
+		return has, nil
+	}
+	m.mu.Unlock()
+	line, err := m.ask(ctx, containerID, "version", hangUpWait)
+	if err != nil {
+		return false, fmt.Errorf("the helper of the sandbox did not say which build it is: %w", err)
+	}
+	v, _ := strconv.Atoi(line)
+	has := v >= termVersion
+	m.mu.Lock()
+	if rec, ok := m.boxes[id]; ok {
+		rec.leaderIn, rec.hasLeader = containerID, has
+	}
+	m.mu.Unlock()
+	return has, nil
 }
 
 // openSession starts the one process of a session in a sandbox and makes

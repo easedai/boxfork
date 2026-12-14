@@ -25,6 +25,7 @@ import (
 
 	"boxfork/internal/engine"
 	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/guest"
 	"boxfork/internal/sandbox"
 )
 
@@ -247,7 +248,9 @@ func TestAShellSessionCarriesTheSizeOfTheTerminal(t *testing.T) {
 
 // The program of a session comes from argv. The exec route has both names
 // already: cmd is a line for a shell there, and argv is the program with its
-// arguments, which is what this route takes.
+// arguments, which is what this route takes. The test engine does not keep
+// the rules of a terminal, as Docker does not, so the program runs under the
+// leader of its terminal, the helper's term command (decision 44).
 func TestAShellSessionTakesItsProgramFromArgv(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
@@ -265,8 +268,8 @@ func TestAShellSessionTakesItsProgramFromArgv(t *testing.T) {
 	s.awaitExit()
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(ran, " ") != "/bin/sh -i" {
-		t.Fatalf("the sandbox ran %v, want [/bin/sh -i]", ran)
+	if want := guest.Path + " term -- /bin/sh -i"; strings.Join(ran, " ") != want {
+		t.Fatalf("the sandbox ran %v, want [%s]", ran, want)
 	}
 }
 
