@@ -505,7 +505,10 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			// The advice of this message must be one that the copy then
-			// takes: makeDir refuses a path with ..
+			// takes: makeDir refuses a link to nothing and a path with ..
+			if why := inTheWay(dir); why != nil {
+				return why
+			}
 			if dotDot(dir) {
 				return fmt.Errorf("the directory %s does not exist; make it first", dir)
 			}
@@ -545,10 +548,19 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 
 // makeDir makes the directory of a destination that ends with a separator,
 // as mkdir -p does, with each directory above it that is not there. Before it
-// makes anything, it refuses a path with .. in it, where that directory is
-// not the one that the path names. After a link, .. is the parent of the
-// target of the link, and the directories would go there. Without a link,
-// a/../b/ would leave an empty a.
+// makes anything, it refuses a path where that directory is not the one that
+// the path names, or where nothing can be made:
+//
+//   - A path with .. in it. After a link, .. is the parent of the target of
+//     the link, and the directories would go there. Without a link, a/../b/
+//     would leave an empty a.
+//   - A path whose last entry that exists is a link to nothing, or is not a
+//     directory. mkdir -p answers "File exists" to both; the message says
+//     what the entry is.
+//
+// A link to a directory on the way is followed, as mkdir -p follows it. On
+// macOS /tmp and /var are such links, and a refusal of them would refuse
+// /tmp/out/.
 func makeDir(to string) error {
 	if st, err := os.Stat(to); err == nil && st.IsDir() {
 		return nil
@@ -556,7 +568,44 @@ func makeDir(to string) error {
 	if dotDot(to) {
 		return fmt.Errorf("boxfork cp makes no directory for %s, because the path holds ..: after a link, .. is the parent of the target of the link; make the directory first, or give a path without ..", to)
 	}
-	return os.MkdirAll(to, dirMode)
+	if why := inTheWay(to); why != nil {
+		return why
+	}
+	if err := os.MkdirAll(to, dirMode); err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("making the directory %s: %v", to, err)
+	}
+	return nil
+}
+
+// inTheWay says what keeps a directory of this machine from being there: the
+// last entry of the path that exists, where that entry is a link to nothing
+// or is not a directory. It is nil where that entry is a directory or a link
+// to one.
+func inTheWay(dir string) error {
+	at := strings.TrimRight(dir, string(filepath.Separator))
+	if at == "" {
+		return nil
+	}
+	for ; ; at = parentOf(at) {
+		if _, err := os.Lstat(at); err == nil {
+			st, err := os.Stat(at)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				target, _ := os.Readlink(at)
+				return fmt.Errorf("%s is a link to %s, which does not exist; make that directory first, or give another destination", at, target)
+			case err == nil && !st.IsDir():
+				return fmt.Errorf("%s is not a directory", at)
+			}
+			return nil
+		}
+		if parentOf(at) == at {
+			return nil
+		}
+	}
 }
 
 // parentOf is filepath.Dir without its Clean, so that the kernel reads the

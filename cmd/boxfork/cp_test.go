@@ -358,6 +358,48 @@ func TestCpOutWritesIntoTheDirectoryThatThePathNames(t *testing.T) {
 	}
 }
 
+// What is in the way of the directory of the destination is named for what
+// it is, and a destination with the separator at the end and one without it
+// say the same. A file is not a directory, as cp says; mkdir -p said "file
+// exists". A link to nothing is such a link: the message without the
+// separator advised the separator, and that then said "file exists".
+func TestCpOutNamesWhatIsInTheWayOfTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	file := filepath.Join(home, "a-file")
+	if err := os.WriteFile(file, []byte(ownFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nowhere := filepath.Join(home, "nowhere")
+	dangling := filepath.Join(home, "dangling")
+	if err := os.Symlink(nowhere, dangling); err != nil {
+		t.Fatal(err)
+	}
+	before := inside(t, home)
+	for _, tc := range []struct{ to, want string }{
+		{file + "/", file + " is not a directory"},
+		{file + "/sub/", file + " is not a directory"},
+		{dangling + "/", dangling + " is a link to " + nowhere + ", which does not exist"},
+		{dangling + "/sub/", dangling + " is a link to " + nowhere + ", which does not exist"},
+		{filepath.Join(dangling, "r.json"), dangling + " is a link to " + nowhere + ", which does not exist"},
+	} {
+		o := c.run("cp", id+":"+src, tc.to)
+		if o.status != 1 || !strings.Contains(o.stderr, tc.want) {
+			t.Errorf("cp to %s: %+v, want status 1 and %q", tc.to, o, tc.want)
+		}
+		for _, not := range []string{"file exists", "give " + dangling + "/"} {
+			if strings.Contains(o.stderr, not) {
+				t.Errorf("cp to %s says %q: %q", tc.to, not, o.stderr)
+			}
+		}
+	}
+	if now := inside(t, home); !reflect.DeepEqual(now, before) {
+		t.Errorf("the refused copies changed the directory from %v to %v", before, now)
+	}
+}
+
 // Into a sandbox the helper makes each directory of the destination that is
 // not there, with the separator at the end and without it. A write of the
 // HTTP API does the same (Manager.WriteFile).
