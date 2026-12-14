@@ -289,6 +289,13 @@ func runConfine(args []string, errOut io.Writer) int {
 	in := os.NewFile(ConfineSpecFD, "the confinement spec")
 	spec, err := readConfineSpec(in)
 	in.Close()
+	var status *os.File
+	if err == nil && spec.Status {
+		// Before anything else is opened, which could take this number. The
+		// exec of the target closes it.
+		syscall.CloseOnExec(ConfineStatusFD)
+		status = os.NewFile(ConfineStatusFD, "the status of the launcher")
+	}
 	var argv []string
 	if err == nil {
 		argv, err = splitConfine(args)
@@ -300,6 +307,15 @@ func runConfine(args []string, errOut io.Writer) int {
 		err = confine(spec, argv)
 	}
 	fmt.Fprintln(errOut, "guest confine:", oneLine(err.Error()))
+	if status != nil {
+		said := ConfineStatus{Error: oneLine(err.Error())}
+		var ce *confineErr
+		if errors.As(err, &ce) {
+			said.Missing = ce.missing
+		}
+		raw, _ := json.Marshal(said)
+		status.Write(append(raw, '\n'))
+	}
 	return 1
 }
 
@@ -376,7 +392,11 @@ func confine(spec ConfineSpec, argv []string) error {
 	}
 	if spec.Cwd != "" {
 		if err := syscall.Chdir(spec.Cwd); err != nil {
-			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+			err = fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+			if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
+				return &confineErr{missing: MissingDir, err: err}
+			}
+			return err
 		}
 		// Where the change of directory led, after each link: see StartRule.
 		here, err := syscall.Getwd()
@@ -424,7 +444,15 @@ func execFirst(progs, argv, env []string) error {
 			return fmt.Errorf("running %s: %w", argv[0], err)
 		}
 	}
-	return fmt.Errorf("running %s: %w", argv[0], first)
+	err := fmt.Errorf("running %s: %w", argv[0], first)
+	if first == syscall.ENOENT && len(progs) == 1 {
+		// A path to no file. A script whose interpreter is not there fails
+		// the same way, and the script is there: that is another reason.
+		if _, serr := os.Stat(progs[0]); errors.Is(serr, os.ErrNotExist) {
+			return &confineErr{missing: MissingProgram, err: err}
+		}
+	}
+	return err
 }
 
 // lookPath gives the files that can run for name, in the order a shell
@@ -455,7 +483,7 @@ func lookPath(name string, env []string) ([]string, error) {
 	if len(progs) > 0 {
 		return progs, nil
 	}
-	return nil, fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search)
+	return nil, &confineErr{missing: MissingProgram, err: fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search)}
 }
 
 // accessExec is X_OK of access(2): may this user run the file.

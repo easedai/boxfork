@@ -34,7 +34,7 @@ func (m *Manager) fsOp(ctx context.Context, id string, spec guest.FSSpec) (*engi
 	stream, err := m.cfg.Engine.Exec(ctx, l.containerID, engine.ExecSpec{Argv: []string{guest.Path, "fs", guest.EncodeFSSpec(spec)}})
 	if err != nil {
 		l.done()
-		return nil, nil, m.leaseErr(l, err)
+		return nil, nil, m.leaseErr(l, m.helperErr(id, err))
 	}
 	l.attach(stream)
 	return stream, bufio.NewReaderSize(stream.Stdout, 64<<10), nil
@@ -68,8 +68,21 @@ func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// answerOf is answer for a call of a client: what the engine said in place
+// of the helper's answer is the error of a process that did not start.
+func (m *Manager) answerOf(id string, stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
+	h, err := answer(stream, r)
+	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+		return h, m.helperNotStarted(id, ns.Text)
+	}
+	return h, err
+}
+
 // answer reads the helper's answer line.
 func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
+	if words, ok := guest.NotAnAnswer(r); ok {
+		return guest.FSHeader{}, &engine.NotStarted{Text: words}
+	}
 	line, err := readLine(r, maxAnswer)
 	if err == errAnswerTooLarge {
 		return guest.FSHeader{}, &FSError{Code: CodeTooLarge, Message: fmt.Sprintf("the sandbox's answer is over %d MiB; a directory with that many entries cannot be listed in one call", maxAnswer>>20)}
@@ -106,7 +119,7 @@ func (m *Manager) simple(ctx context.Context, id string, spec guest.FSSpec) (gue
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
-	return answer(stream, r)
+	return m.answerOf(id, stream, r)
 }
 
 // FileReader is an open file of a sandbox.
@@ -132,7 +145,7 @@ func (m *Manager) ReadFile(ctx context.Context, id, path, within string) (*FileR
 		return nil, 0, err
 	}
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
-	h, err := answer(stream, r)
+	h, err := m.answerOf(id, stream, r)
 	if err != nil {
 		stop()
 		stream.Close()
@@ -161,7 +174,7 @@ func (m *Manager) WriteFile(ctx context.Context, id, path string, mode uint32, b
 		if n > 0 {
 			if werr := guest.WriteFrame(stream.Stdin, guest.FrameStdin, buf[:n]); werr != nil {
 				// The helper has gone; its answer, if any, says why.
-				if _, aerr := answer(stream, r); aerr != nil {
+				if _, aerr := m.answerOf(id, stream, r); aerr != nil {
 					return 0, aerr
 				}
 				return 0, werr
@@ -177,12 +190,12 @@ func (m *Manager) WriteFile(ctx context.Context, id, path string, mode uint32, b
 		}
 	}
 	if err := guest.WriteFrame(stream.Stdin, guest.FrameStdinEOF, nil); err != nil {
-		if _, aerr := answer(stream, r); aerr != nil {
+		if _, aerr := m.answerOf(id, stream, r); aerr != nil {
 			return 0, aerr
 		}
 		return 0, err
 	}
-	h, err := answer(stream, r)
+	h, err := m.answerOf(id, stream, r)
 	if err != nil {
 		return 0, err
 	}

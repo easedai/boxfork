@@ -5,6 +5,7 @@ package process
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -171,6 +172,16 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 		return nil, err
 	}
 	defer specW.Close()
+	// The launcher says on this pipe why the target did not start, and the
+	// exec of the target closes it: see guest.ConfineStatusFD.
+	statusR, statusW, err := os.Pipe()
+	if err != nil {
+		specR.Close()
+		return nil, fmt.Errorf("making the pipe the launcher says its status on: %w", err)
+	}
+	defer statusR.Close()
+	cmd.ExtraFiles = append(cmd.ExtraFiles, statusW)
+	spec.Status = true
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		// A session of its own, so that a signal to the daemon's own
 		// session does not reach the sandbox's processes. There is no tie
@@ -208,6 +219,7 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	}
 	b.mu.Unlock()
 	specR.Close()
+	statusW.Close()
 	if err != nil {
 		return nil, fmt.Errorf("starting a process of sandbox %s: %w", b.Name, err)
 	}
@@ -230,6 +242,17 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 		b.mu.Unlock()
 		close(r.done)
 	}()
+	// Nothing on the pipe until its end is a target that started.
+	said, _ := io.ReadAll(io.LimitReader(statusR, 64<<10))
+	if len(said) > 0 {
+		var st guest.ConfineStatus
+		if json.Unmarshal(said, &st) != nil {
+			st.Error = strings.TrimSpace(string(said))
+		}
+		// The launcher ends at once; its status is of no further use.
+		r.Close()
+		return nil, &engine.NotStarted{Text: st.Error, Missing: st.Missing, Code: 127}
+	}
 	return r, nil
 }
 

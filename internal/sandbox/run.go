@@ -26,10 +26,16 @@ type Event struct {
 
 // Process is a command running in a sandbox.
 type Process struct {
+	m      *Manager
+	id     string
+	spec   guest.RunSpec
 	stream *engine.ExecStream
 	in     *guest.FrameWriter
 	out    *bufio.Reader
 	exited bool
+	// checked is set once the start of the stream was found to be the
+	// helper's: see guest.NotFrames.
+	checked bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -51,10 +57,10 @@ func (m *Manager) Exec(ctx context.Context, id string, spec guest.RunSpec) (*Pro
 	stream, err := m.cfg.Engine.Exec(ctx, l.containerID, engine.ExecSpec{Argv: []string{guest.Path, "run"}})
 	if err != nil {
 		l.done()
-		return nil, m.leaseErr(l, err)
+		return nil, m.leaseErr(l, m.helperErr(id, err))
 	}
 	l.attach(stream)
-	p := &Process{stream: stream, in: guest.NewFrameWriter(stream.Stdin), out: bufio.NewReaderSize(stream.Stdout, 64<<10)}
+	p := &Process{m: m, id: id, spec: spec, stream: stream, in: guest.NewFrameWriter(stream.Stdin), out: bufio.NewReaderSize(stream.Stdout, 64<<10)}
 	b, _ := json.Marshal(spec)
 	if err := p.in.Write(guest.FrameSpec, b); err != nil {
 		p.Close()
@@ -84,6 +90,12 @@ func (p *Process) Next() (Event, error) {
 		if p.exited {
 			return Event{}, io.EOF
 		}
+		if !p.checked {
+			p.checked = true
+			if words, ok := guest.NotFrames(p.out); ok {
+				return Event{}, p.m.helperNotStarted(p.id, words)
+			}
+		}
 		typ, payload, err := guest.ReadFrame(p.out)
 		if err != nil {
 			return Event{}, p.lost(err)
@@ -105,6 +117,7 @@ func (p *Process) Next() (Event, error) {
 				return Event{}, fmt.Errorf("bad frame from the sandbox helper: %w", err)
 			}
 			p.exited = true
+			e.Error = p.m.commandFailed(p.id, p.spec, &e)
 			return Event{Type: "exit", Exit: &e}, nil
 		}
 		// An unknown frame type is from a newer helper: skip it.
@@ -155,6 +168,9 @@ type Result struct {
 	// Truncated is true when the output was longer than the limit and its end
 	// was dropped.
 	Truncated bool `json:"truncated,omitempty"`
+	// missing is what the helper did not find for a command it could not
+	// start; Run puts it in the words of Error.
+	missing string
 }
 
 // capped keeps the first limit bytes written to it.
@@ -195,6 +211,15 @@ func (m *Manager) cutOff(id string, err error) error {
 // The command goes down the connection the sandbox keeps for commands (see
 // kept.go) where it can, and gets a connection of its own where it cannot.
 func (m *Manager) Run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
+	res, err := m.run(ctx, id, spec, stdin, limit)
+	if err == nil && res.missing != "" {
+		res.Error = m.commandFailed(id, spec, &guest.Exit{Error: res.Error, Missing: res.missing})
+		res.missing = ""
+	}
+	return res, err
+}
+
+func (m *Manager) run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
 	if res, handled, err := m.runKept(ctx, id, spec, stdin, limit); handled {
 		return res, err
 	}

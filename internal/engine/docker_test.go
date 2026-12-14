@@ -48,7 +48,11 @@ type fakeAPI struct {
 	// execRunning is whether exec inspect still reports the process running.
 	// It counts down: the first inspect while it is above zero says running.
 	execRunning int
-	requests    []string
+	// execNotStarted is the words of a runtime that could not start the
+	// process of the exec: the engine writes them where the output goes,
+	// ends the stream, and gives the exec the status 127 and no process.
+	execNotStarted string
+	requests       []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
 	volumes     map[string]map[string]string
@@ -345,6 +349,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case p == "/exec/e1/json":
 		f.mu.Lock()
+		notStarted := f.execNotStarted != ""
+		f.mu.Unlock()
+		if notStarted {
+			io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":127,"Pid":0}`)
+			return
+		}
+		f.mu.Lock()
 		running := f.execRunning > 0
 		if running {
 			f.execRunning--
@@ -374,6 +385,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer conn.Close()
 		rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		f.mu.Lock()
+		words := f.execNotStarted
+		f.mu.Unlock()
+		if words != "" {
+			// What Docker does: the words where the output goes, as one chunk
+			// of the output without a terminal, and the end of the stream.
+			if tty {
+				rw.WriteString(words + "\r\n")
+			} else {
+				rw.Write(muxFrame(1, []byte(words+"\r\n")))
+			}
+			rw.Flush()
+			return
+		}
 		if tty {
 			// With a terminal the engine sends the bytes as they are: no
 			// header says which output they came from.
@@ -1237,5 +1262,30 @@ func TestAStreamOfASessionThatIsCutSaysSo(t *testing.T) {
 				t.Fatalf("the reader gave %q, want it to start with %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A session whose program the engine could not start is a NotStarted with
+// the words of the engine, and no stream: handed back, the stream would carry
+// those words as what the program wrote.
+func TestASessionWhoseProgramTheEngineCouldNotStartIsNotStarted(t *testing.T) {
+	const words = `OCI runtime exec failed: exec failed: unable to start container process: exec: "make": executable file not found in $PATH: unknown`
+	for _, tty := range []bool{false, true} {
+		f, d := startFakeAPI(t)
+		f.execNotStarted = words
+		var s *ExecStream
+		var err error
+		if tty {
+			s, err = d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"make"}}, 80, 24)
+		} else {
+			s, err = d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"make"}})
+		}
+		var ns *NotStarted
+		if !errors.As(err, &ns) || ns.Text != words || ns.Code != 127 {
+			if s != nil {
+				s.Close()
+			}
+			t.Fatalf("terminal %v: %v (%T), want a NotStarted with the words and 127", tty, err, err)
+		}
 	}
 }

@@ -20,9 +20,11 @@
 package guest
 
 import (
+	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -92,6 +94,56 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	return hdr[0], p, nil
+}
+
+// The first check of a stream of the helper. Each frame starts with its
+// type, and each type is below 0x20, a control character; the answer of `fs`
+// starts with "{". An engine that could not start the helper writes its own
+// words where the output of the helper goes, and closes the stream: Docker
+// writes "OCI runtime exec failed: ...". A reader that took those words for
+// a frame read a length from four of their letters, and said "frame too
+// large" where the engine had said why the helper did not start. So a reader
+// looks at the first byte before it reads the first frame or answer, and
+// gives the words of the engine as what they are.
+
+// maxForeign bounds what a reader keeps of words that are not the helper's.
+const maxForeign = 4 << 10
+
+// NotFrames returns the words that r starts with when they cannot be the
+// frames of the helper, and ok false when r starts with a frame or ends
+// before its first byte.
+func NotFrames(r *bufio.Reader) (words string, ok bool) {
+	return foreign(r, func(b byte) bool { return b < 0x20 })
+}
+
+// NotAnAnswer is NotFrames for the answer line of `fs`, which is JSON.
+func NotAnAnswer(r *bufio.Reader) (words string, ok bool) {
+	return foreign(r, func(b byte) bool { return b == '{' })
+}
+
+func foreign(r *bufio.Reader, helpers func(byte) bool) (string, bool) {
+	first, err := r.Peek(1)
+	if err != nil || helpers(first[0]) {
+		return "", false
+	}
+	// The engine writes a line and ends the stream. What runs on past the
+	// bound is not that, and is left for the reader, which says what is
+	// wrong with it: a helper that answers without end, for one.
+	words, err := r.Peek(min(maxForeign, r.Size()))
+	if err == nil {
+		return "", false
+	}
+	r.Discard(len(words))
+	return strings.TrimSpace(strings.Map(printable, strings.ToValidUTF8(string(words), "?"))), true
+}
+
+// printable keeps a control character of the words out of a message: they
+// come from the sandbox's side of the engine, and a terminal acts on one.
+func printable(r rune) rune {
+	if r < 0x20 || r == 0x7f {
+		return ' '
+	}
+	return r
 }
 
 // A frame of `serve` also says which command it is about: the type, the
@@ -193,7 +245,17 @@ type Exit struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 	// Error is set when the command could not be started at all.
 	Error string `json:"error,omitempty"`
+	// Missing says what was not in the sandbox when the command could not
+	// be started: MissingProgram or MissingDir. It is empty for another
+	// reason, and from a helper of an earlier build.
+	Missing string `json:"missing,omitempty"`
 }
+
+// What was not in the sandbox for a program that could not be started.
+const (
+	MissingProgram = "program"
+	MissingDir     = "directory"
+)
 
 // FSSpec is one filesystem operation.
 type FSSpec struct {

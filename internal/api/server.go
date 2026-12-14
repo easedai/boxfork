@@ -279,6 +279,9 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		unsup  *sandbox.UnsupportedError
 		bridge *sandbox.BridgeError
 		denied *sandbox.NotPermittedError
+		// notStarted is a program, or the helper, that the sandbox could
+		// not start.
+		notStarted *sandbox.NotStartedError
 	)
 	switch {
 	case errors.As(err, &bridge):
@@ -297,6 +300,10 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		// The same answer as for a port bridge to such a sandbox: a state of
 		// the sandbox, which a new sandbox does not have.
 		WriteError(w, http.StatusConflict, sandbox.CodeHelperTooOld, err.Error())
+	case errors.As(err, &notStarted):
+		// A state of the sandbox, as a port bridge to a sandbox with an old
+		// helper is: what it has in it, or how many processes run in it.
+		WriteError(w, http.StatusConflict, sandbox.CodeNotStarted, notStarted.Msg)
 	case errors.As(err, &unsup):
 		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
 	case errors.As(err, &denied):

@@ -1376,6 +1376,11 @@ func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
 	started := func(id, cwd string, argv ...string) (string, int) {
 		t.Helper()
 		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, WorkingDir: cwd})
+		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+			// The launcher's words, which it said on its status and not on
+			// the output of the program: see guest.ConfineStatusFD.
+			return ns.Text, ns.Code
+		}
 		if err != nil {
 			t.Fatalf("starting %q in %s: %v", argv, cwd, err)
 		}
@@ -1496,6 +1501,9 @@ func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
 	run := func(id, cwd string, env []string, argv ...string) (string, int) {
 		t.Helper()
 		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, Env: env, WorkingDir: cwd})
+		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+			return ns.Text, ns.Code
+		}
 		if err != nil {
 			t.Fatalf("starting %q: %v", argv, err)
 		}
@@ -1661,6 +1669,9 @@ func TestASessionAndACommandStartWhereTheRuleLetsThem(t *testing.T) {
 	// of a client does, through the helper's run.
 	session := func(cwd string) (string, bool) {
 		stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: cwd})
+		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+			return ns.Text, false
+		}
 		if err != nil {
 			t.Fatalf("starting a session in %s: %v", cwd, err)
 		}
@@ -2075,4 +2086,44 @@ func TestAVolumeIsMountedOnlyInAFolderThatOnlyRootChanges(t *testing.T) {
 			t.Errorf("a second sandbox that mounts the same volume at %s was refused: %v", p, err)
 		}
 	}
+}
+
+// A program, or a directory, that is not in the sandbox is said on the
+// launcher's status, with what was missing, and not as output of a program
+// that ran: nothing of it ran.
+func TestTheLauncherSaysWhatWasMissingOnItsStatus(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	a := createSandbox(t, e, "boxfork-sbx_missing")
+	startSandbox(t, e, a)
+	for _, tc := range []struct {
+		spec    engine.ExecSpec
+		missing string
+	}{
+		{engine.ExecSpec{Argv: []string{"no-such-program-of-the-container"}}, guest.MissingProgram},
+		{engine.ExecSpec{Argv: []string{"./no-such-program"}}, guest.MissingProgram},
+		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: "/no/such/directory"}, guest.MissingDir},
+	} {
+		for _, pipes := range []bool{true, false} {
+			var err error
+			if pipes {
+				_, err = e.ExecPipes(ctx, a, tc.spec)
+			} else {
+				_, err = e.ExecTTY(ctx, a, tc.spec, 80, 24)
+			}
+			var ns *engine.NotStarted
+			if !errors.As(err, &ns) || ns.Missing != tc.missing || ns.Text == "" {
+				t.Errorf("%+v (pipes %v): %v, want what is missing: %s", tc.spec, pipes, err, tc.missing)
+			}
+		}
+	}
+	// A program that is there starts, and its status pipe says nothing.
+	stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatalf("true: %v", err)
+	}
+	if code, err := stream.Wait(ctx); err != nil || code != 0 {
+		t.Errorf("true ended with %d, %v", code, err)
+	}
+	stream.Close()
 }

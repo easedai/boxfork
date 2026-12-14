@@ -53,6 +53,30 @@ func (f *Fake) ExecPipes(ctx context.Context, id string, spec engine.ExecSpec) (
 	return f.execSession(ctx, id, spec, false, 0, 0)
 }
 
+// notStarted is what Docker does with the program of a session that it
+// cannot start: the program, or the directory it starts in, is not there.
+// Docker gives both the status 127 and the words of the runtime. A program
+// of this engine is a script, whatever its name: so a program whose name
+// starts with NotInstalled, and a directory that starts with NotThere, are
+// the ones that a container of this engine does not have.
+func notStarted(spec engine.ExecSpec) error {
+	const prefix = "OCI runtime exec failed: exec failed: unable to start container process: "
+	if d := spec.WorkingDir; strings.HasPrefix(d, NotThere) {
+		return &engine.NotStarted{Text: prefix + fmt.Sprintf("chdir to cwd (%q) set in config.json failed: no such file or directory: unknown", d), Code: 127}
+	}
+	if len(spec.Argv) > 0 && strings.HasPrefix(spec.Argv[0], NotInstalled) {
+		return &engine.NotStarted{Text: prefix + fmt.Sprintf("exec: %q: executable file not found in $PATH: unknown", spec.Argv[0]), Code: 127}
+	}
+	return nil
+}
+
+// NotInstalled and NotThere start the name of a program and of a directory
+// that a container of this engine does not have.
+const (
+	NotInstalled = "not-installed"
+	NotThere     = "/not-there"
+)
+
 func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, tty bool, cols, rows uint16) (*engine.ExecStream, error) {
 	f.execs.Add(1)
 	if err := f.fail("ExecTTY"); err != nil {
@@ -69,6 +93,9 @@ func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, t
 	}
 	f.mu.Unlock()
 	if err != nil {
+		return nil, err
+	}
+	if err := notStarted(spec); err != nil {
 		return nil, err
 	}
 	if hook != nil {

@@ -1,0 +1,137 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
+)
+
+// What Docker writes where the output of an exec goes, when it cannot start
+// the process: the words that a sandbox at its limit of processes gave on a
+// plain container. A reader of frames read "CI r" of them as a length.
+const engineWords = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\r\n"
+
+// Every stream of the helper (a command over the kept connection or over a
+// connection of its own, a streamed command, a file call) that carries the
+// words of the engine in place of the helper says that the sandbox could not
+// start a process, with those words, and never gives a frame size.
+func TestAStreamThatCarriesTheWordsOfTheEngineSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, what string, err error) {
+		t.Helper()
+		var ns *NotStartedError
+		if !errors.As(err, &ns) {
+			t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
+		}
+		if !strings.Contains(ns.Msg, "the sandbox could not start a process: procReady not received") || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
+			t.Fatalf("%s: %q", what, ns.Msg)
+		}
+	}
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{})
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
+		check(t, "a command, connection kept: "+map[bool]string{true: "yes", false: "no"}[idle == 0], err)
+	}
+
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
+	p, err := e.m.Exec(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Next()
+	p.Close()
+	check(t, "a streamed command", err)
+	_, err = e.m.Stat(ctx, sb.ID, "/etc/hostname")
+	check(t, "a file call", err)
+	_, _, err = e.m.ReadFile(ctx, sb.ID, "/etc/hostname", "")
+	check(t, "a read of a file", err)
+
+	// A helper that answers is still read as one: the first check takes
+	// nothing of its frames.
+	e.eng.ExecHook = nil
+	res, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
+	if err != nil || res.Stdout != "hi\n" {
+		t.Fatalf("a command after the engine is back: %+v, %v", res, err)
+	}
+}
+
+// A command whose program, or whose directory, is not in the sandbox says
+// which, in the same words over each connection.
+func TestACommandThatCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
+		for _, tc := range []struct {
+			spec guest.RunSpec
+			want string
+		}{
+			{guest.RunSpec{Argv: []string{"no-such-program-here", "x"}}, `the program "no-such-program-here" is not in the sandbox: the image ubuntu:24.04 does not have it`},
+			{guest.RunSpec{Argv: []string{"/no/such/program"}}, `the program "/no/such/program" is not in the sandbox`},
+			{guest.RunSpec{Cmd: "ls", Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`},
+			{guest.RunSpec{Argv: []string{"ls"}, Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`},
+		} {
+			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(res.Error, tc.want) || res.ExitCode != 127 {
+				t.Errorf("kept %v, %+v: error %q, exit %d; want %q and 127", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want)
+			}
+			if strings.Contains(res.Error, "fork/exec") {
+				t.Errorf("kept %v, %+v: %q names the start of a process", idle == 0, tc.spec, res.Error)
+			}
+		}
+	}
+}
+
+// The program of a session that the engine could not start is an error of
+// the session, which says what is not in the sandbox.
+func TestASessionWhoseProgramCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
+	for _, tc := range []struct {
+		req  ShellRequest
+		want string
+	}{
+		{ShellRequest{Argv: []string{"not-installed-make"}}, `the program "not-installed-make" is not in the sandbox: the image ubuntu:24.04`},
+		{ShellRequest{Argv: []string{"not-installed-make"}, Terminal: true}, `the program "not-installed-make" is not in the sandbox`},
+		{ShellRequest{Argv: []string{"sh"}, Cwd: "/not-there/dir"}, `the directory "/not-there/dir" is not in the sandbox`},
+	} {
+		sh, err := e.m.Shell(context.Background(), sb.ID, tc.req)
+		if err == nil {
+			sh.Close()
+			t.Fatalf("%+v: the session opened", tc.req)
+		}
+		var ns *NotStartedError
+		if !errors.As(err, &ns) || !strings.HasPrefix(ns.Msg, tc.want) || strings.Contains(ns.Msg, "OCI") {
+			t.Errorf("%+v: %v (%T), want %q", tc.req, err, err, tc.want)
+		}
+	}
+	// What did not start holds no place of the sandbox's sessions.
+	sh, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	if err != nil {
+		t.Fatalf("a session after the refusals: %v", err)
+	}
+	sh.Close()
+}
+
+// A port bridge whose helper the engine could not start says so.
+func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords, Code: 126})
+	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
+	var ns *NotStartedError
+	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, "could not start a process: procReady not received") {
+		t.Fatalf("%v (%T)", err, err)
+	}
+}

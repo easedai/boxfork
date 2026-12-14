@@ -87,7 +87,35 @@ type ConfineSpec struct {
 	// Env is the whole environment of the target: the launcher passes on
 	// nothing of its own.
 	Env []string `json:"env,omitempty"`
+	// Status says that descriptor ConfineStatusFD is a pipe of the daemon:
+	// see there. Without it the launcher writes no status, because that
+	// descriptor is then one that it opened itself.
+	Status bool `json:"status,omitempty"`
 }
+
+// ConfineStatusFD is the descriptor the launcher says on why the target did
+// not start: one line of JSON ConfineStatus, before it ends. It is closed by
+// the exec of the target, so a daemon that reads it to its end and gets
+// nothing knows that the target started. The output of the target is no
+// place for this: it is the program's own, and a person reads it as what
+// the program wrote.
+const ConfineStatusFD = 4
+
+// ConfineStatus is why the launcher did not start its target.
+type ConfineStatus struct {
+	// Missing is MissingProgram or MissingDir, or empty for another reason.
+	Missing string `json:"missing,omitempty"`
+	Error   string `json:"error"`
+}
+
+// confineErr is a failure of the launcher that knows what was missing.
+type confineErr struct {
+	missing string
+	err     error
+}
+
+func (e *confineErr) Error() string { return e.err.Error() }
+func (e *confineErr) Unwrap() error { return e.err }
 
 // PortRange is a range of TCP ports, both ends included.
 type PortRange struct {

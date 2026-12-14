@@ -51,7 +51,7 @@ import (
 // starts an agent of the container that way, in the copy of a project. The
 // mode puts the daemon's own launcher on the machine at its start, so no
 // earlier launcher gets such a spec.
-const Version = "8"
+const Version = "9"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {

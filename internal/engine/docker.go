@@ -680,6 +680,9 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 	if err != nil {
 		return nil, err
 	}
+	if err := d.execStarted(ctx, execID, conn, br.Read); err != nil {
+		return nil, err
+	}
 	// The size in the exec is not enough. Docker under gVisor gave the
 	// terminal no size at all from it: "stty size" in the sandbox said
 	// "0 0". So the size is asked for again here, as the engine's own client
@@ -722,6 +725,9 @@ func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*Exec
 		return nil, err
 	}
 	out := &chunks{r: br}
+	if err := d.execStarted(ctx, execID, conn, func(p []byte) (int, error) { n, _, err := out.next(p); return n, err }); err != nil {
+		return nil, err
+	}
 	return &ExecStream{
 		Stdin: conn,
 		Next:  out.next,
@@ -872,14 +878,71 @@ func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint1
 // execState reports whether an exec's process still runs, and its exit code
 // where it has one.
 func (d *Docker) execState(ctx context.Context, execID string) (running bool, code *int, err error) {
-	var raw struct {
-		Running  bool
-		ExitCode *int
+	st, err := d.execInfo(ctx, execID)
+	return st.Running, st.ExitCode, err
+}
+
+// execInfo is what the engine says of an exec. Pid is the process's, and
+// stays 0 for an exec whose process the engine could not start.
+type execInfo struct {
+	Running  bool
+	ExitCode *int
+	Pid      int
+}
+
+func (d *Docker) execInfo(ctx context.Context, execID string) (execInfo, error) {
+	var raw execInfo
+	err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw)
+	return raw, err
+}
+
+// execStarted waits until the engine has started the process of an exec, or
+// has given up on it. Docker answers the start of an exec before it starts
+// the process. When it cannot start it, it writes its reason where the
+// output of the process goes ("OCI runtime exec failed: ..."), ends the
+// stream, and gives the exec an exit code and no process id. A stream handed
+// back then would carry the words of the runtime as what the program wrote,
+// with the status that Docker chose as the program's own. So a session's
+// stream is handed back only once its process started; an exec that ended
+// without one is a NotStarted with those words, read with read.
+//
+// An engine that cannot say, or that has not started the process in the
+// wait, gets the stream handed back as before.
+func (d *Docker) execStarted(ctx context.Context, execID string, conn net.Conn, read func([]byte) (int, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		st, err := d.execInfo(ctx, execID)
+		switch {
+		case err != nil, st.Running, st.Pid != 0:
+			return nil
+		case st.ExitCode != nil && *st.ExitCode < 126:
+			// A program that ran and ended before this asked, on an engine
+			// that gives no process id. Docker gives an exec that it could
+			// not start 126, 127 for a file that it did not find, or 128.
+			return nil
+		case st.ExitCode != nil:
+			// The engine ends the stream after its words, and this does not
+			// wait for good if it does not.
+			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var words []byte
+			buf := make([]byte, 1024)
+			for len(words) < 4<<10 {
+				n, err := read(buf)
+				words = append(words, buf[:n]...)
+				if err != nil {
+					break
+				}
+			}
+			conn.Close()
+			return &NotStarted{Text: strings.TrimSpace(strings.ToValidUTF8(string(words), "?")), Code: *st.ExitCode}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	if err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw); err != nil {
-		return false, nil, err
-	}
-	return raw.Running, raw.ExitCode, nil
 }
 
 // execWait returns an exec's exit code. The stream of a terminal carries no

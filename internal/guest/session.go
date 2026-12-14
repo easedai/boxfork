@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,11 +233,22 @@ func commandOf(spec SessionSpec) (*exec.Cmd, int, error) {
 // the error output, gives the status, and waits for the daemon as at the
 // end of a program.
 func failSession(in io.Reader, out io.Writer, spec SessionSpec, code int, err error) int {
+	// What was missing, in the words that the daemon gives for a command
+	// (see Exit.Missing). The status frame carries them too, for an engine
+	// that reads them there.
+	exit := Exit{ExitCode: code, Error: err.Error()}
+	if missingDir(spec.Cwd) != nil {
+		exit.Missing = MissingDir
+		exit.Error = fmt.Sprintf("the directory %s is not in the sandbox", spec.Cwd)
+	} else if missingProgram(err) == MissingProgram {
+		exit.Missing = MissingProgram
+		exit.Error = fmt.Sprintf("the program %s is not in the sandbox: no directory of its PATH holds it", strconv.Quote(spec.Argv[0]))
+	}
 	l := newSessionLink(in, out, spec)
-	l.out(FrameStderr).Write([]byte("guest session: " + err.Error() + "\n"))
+	l.out(FrameStderr).Write([]byte("boxfork: " + exit.Error + "\n"))
 	input := l.relay(nil)
 	l.guard(nil)
-	return l.end(code, input)
+	return l.endWith(exit, input)
 }
 
 // ServeSession runs cmd as the program of a session, after the handshake,
@@ -403,11 +415,15 @@ func signalSession(prog *sessionProg, mark string, sig syscall.Signal) {
 // end sends the status and waits for the relay to end: the daemon read the
 // status, or went away.
 func (l *sessionLink) end(code int, input <-chan struct{}) int {
-	p, _ := json.Marshal(Exit{ExitCode: code})
+	return l.endWith(Exit{ExitCode: code}, input)
+}
+
+func (l *sessionLink) endWith(exit Exit, input <-chan struct{}) int {
+	p, _ := json.Marshal(exit)
 	if l.fw.Write(FrameExit, p) == nil {
 		<-input
 	}
-	return code
+	return exit.ExitCode
 }
 
 // frameSink writes what it gets as frames of one type.
