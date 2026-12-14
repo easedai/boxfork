@@ -2555,7 +2555,8 @@ A live run at the limit of processes found its cost. "Other choices" below gives
 
 **Cost.**
 
-- Each terminal session on Docker costs one more helper call at its open: the look. A live run on Docker with gVisor measured `<N> ms` for the look.
+- Each terminal session on Docker costs one more helper call at its open: the look.
+  A live run on Docker with gVisor measured about 8 to 10 ms for the look. A session of `true` took a median of 16 to 18 ms from the request to its exit, and 8 ms on `main`.
 - A sandbox that an earlier build started keeps the words of the engine for a session on Docker. A reset, a wake, a fork or a new sandbox gives it the helper of this build.
 - On Docker, a session whose program the engine cannot start gets the words and the status of the engine, and no sentence of boxfork.
   Examples are a program for another CPU without an emulator, a refusal that the look does not name, and the limit of processes.

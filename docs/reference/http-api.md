@@ -2205,14 +2205,14 @@ The CLI and the SDKs speak HTTP/1.1.
 - No run carried a terminal session or a port bridge through a control service to the API service of a Kubernetes cluster yet.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The client then reads the end after TCP keep-alive finds it. A probe on Linux lost no reset.
 - A device on the way can end a connection with an ordinary end, and not with a reset. The client of a bridge then reads an ordinary end.
-- Live runs of an earlier build of this release read each sentence of a program that did not start.
+- Live runs read each sentence of a program that did not start, through the API, the CLI, the Python SDK and the tools.
   They ran on Docker with gVisor, on Docker with runc, on Podman on macOS and in the process isolation mode.
-  They read the sentences through the API, the CLI, the Python SDK and the tools.
-  That build started the program of a session on Docker through a command of the helper, and not after a look. Its sentence for a command named the image.
-- The look before a session ran in unit tests. `journey.sh` 6a and `process.sh` 12a check a part of the sentences. Nobody read them on Kubernetes.
-- At the limit of processes on runc, a live run of that build gave `not_started` to a streamed command, the file calls and `boxfork exec`.
-  A terminal session there started through the command of the helper. It got 128 and the words of runc, or 2 and the trace of the Go runtime.
-  [Decision 49](../decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives why a session on Docker now starts without the helper.
-  Under gVisor, a sandbox at its limit of processes ends. Each call then gets the error of the engine for a container that does not run.
+  They ran as root and as a user that is not root.
+  Nobody read them on Kubernetes or on an amd64 machine.
+- A live run at the limit of processes on runc gave `not_started` to a streamed command, the file calls and `boxfork exec`.
+  Each message named the count and the limit, and no answer held the trace of the Go runtime.
+- A session of `true` at the limit ended as on `main` at each count of free processes: runc itself needs six free processes.
+  A run that capped the container of the engine, with 10 processes in the sandbox, named no limit.
+  Under gVisor, a sandbox at its limit of processes ends, also on `main`. Each call then gets the error of the engine for a container that does not run.
 - The count of processes that the engine gives has no unit test on Docker or in the process isolation mode. The unit tests take it from the test engine.
   `process.sh` 12a checks the message at the limit in the process isolation mode. On Docker, no proof script fills the limit of processes.
