@@ -389,7 +389,7 @@ func TestRunKeepsTheSandboxWhereANameWithAControlCharacterStayed(t *testing.T) {
 	if got := s.kills(); len(got) != 0 {
 		t.Errorf("--rm removed %v, and a file of the work was only in it", got)
 	}
-	if !strings.Contains(o.stderr, "1 entries did not come back") || strings.Contains(o.stderr, "\x1b]0;") {
+	if !strings.Contains(o.stderr, ": 1 file, 1 KiB\n") || !strings.Contains(o.stderr, "1 entry did not come back") || strings.Contains(o.stderr, "\x1b]0;") {
 		t.Errorf("the run does not say what stayed, escaped: %q", o.stderr)
 	}
 	if names := entriesOf(t, out); !reflect.DeepEqual(names, []string{"kept.txt"}) {

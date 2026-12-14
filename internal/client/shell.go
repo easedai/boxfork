@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"boxfork/internal/api"
+	"boxfork/internal/count"
 )
 
 // ShellOptions describes a session to open. The zero value starts the
@@ -149,7 +150,7 @@ func (s *Shell) Next() (p []byte, stderr bool, err error) {
 			return payload, true, nil
 		case api.ShellExit:
 			if len(payload) != 4 {
-				return nil, false, fmt.Errorf("the daemon sent an exit code of %d bytes, not 4", len(payload))
+				return nil, false, fmt.Errorf("the daemon sent an exit code of %s, not 4", count.Of(len(payload), "byte", "bytes"))
 			}
 			code := int(int32(binary.BigEndian.Uint32(payload)))
 			s.exit = &code

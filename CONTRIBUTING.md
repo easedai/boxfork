@@ -157,6 +157,7 @@ fmt.Errorf("the API key file %s can be read by other users of this machine (mode
 | [internal/api](internal/api) | The HTTP API: routes, the API key, errors, limits on a request. |
 | [internal/apitest](internal/apitest) | A daemon on the test engine, for the tests of clients. |
 | [internal/client](internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. |
+| [internal/count](internal/count) | A number and a noun that agrees with it, for the messages for a person. |
 | [internal/engine](internal/engine) | The `Engine` interface and the client of the Docker Engine API. |
 | [internal/engine/enginetest](internal/engine/enginetest) | The test engine. |
 | [internal/gpu](internal/gpu) | The GPU allocator and the reader of `nvidia-smi`. |

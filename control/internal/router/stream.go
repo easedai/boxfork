@@ -39,6 +39,7 @@ import (
 
 	"boxfork/control/internal/store"
 	"boxfork/internal/api"
+	nouns "boxfork/internal/count"
 )
 
 // DefaultMaxSessions bounds the port bridges and terminal sessions open
@@ -301,8 +302,8 @@ func (s *Server) waitFor(cluster string) (done func(), err error) {
 		most = DefaultMaxOpening
 	}
 	if s.opening[cluster] >= most {
-		return nil, &busyError{fmt.Sprintf("%d sessions wait for the answer of the cluster %s, the most that may wait for one cluster (--max-opening); "+
-			"the cluster answers slowly or not at all. Try again later", s.opening[cluster], cluster)}
+		return nil, &busyError{fmt.Sprintf("%s for the answer of the cluster %s, the most that may wait for one cluster (--max-opening); "+
+			"the cluster answers slowly or not at all. Try again later", nouns.Of(s.opening[cluster], "session waits", "sessions wait"), cluster)}
 	}
 	if s.opening == nil {
 		s.opening = map[string]int{}
@@ -343,7 +344,7 @@ func (s *Server) admit() (release func(), err error) {
 		return nil, &apiError{http.StatusServiceUnavailable, "control_stopping", "the control service is stopping and opens no session; open it again when the service is back"}
 	}
 	if s.open >= s.maxSessions() {
-		return nil, &limitError{fmt.Sprintf("the control service has %d port bridges and terminal sessions open, the most it may carry at once (--max-sessions); close one first, or try again when one ends", s.open)}
+		return nil, &limitError{fmt.Sprintf("the control service has %s open, the most it may carry at once (--max-sessions); close one first, or try again when one ends", nouns.Of(s.open, "port bridge or terminal session", "port bridges and terminal sessions"))}
 	}
 	s.open++
 	var once sync.Once

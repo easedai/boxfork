@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"boxfork/internal/client"
+	"boxfork/internal/count"
 	"boxfork/internal/sandbox"
 )
 
@@ -752,10 +753,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if !opt.noCopy {
 		left := ""
 		if project.skipped > 0 {
-			left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", project.skipped)
+			left = fmt.Sprintf("; %s not copied, because a symlink, a device, a pipe and a socket go nowhere", count.Of(project.skipped, "entry is", "entries are"))
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB%s\n",
-			from, work, sb.ID, len(project.files), (project.bytes+1023)/1024, left)
+		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %s, %d KiB%s\n",
+			from, work, sb.ID, count.Of(len(project.files), "file", "files"), (project.bytes+1023)/1024, left)
 		// The directory itself, before the files. The copy is one request
 		// for each file and the helper makes the directories of a path that
 		// arrives, so a project with no file would leave the sandbox with no
@@ -837,7 +838,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			sayKept(ctx, c, sb, !opt.noCopy, sum.gitStayed(), "the work could not come back, so the sandbox is kept", opt.out)
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
+		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %s, %d KiB\n", sb.ID, opt.out, count.Of(sum.files, "file", "files"), (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
 		// The copy read the directory of the work, so it is there whatever
 		// --no-copy says.

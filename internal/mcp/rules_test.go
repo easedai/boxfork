@@ -202,7 +202,7 @@ func TestACallThatFailsTakesNoRoom(t *testing.T) {
 		}
 	}
 	a.ok("sandbox_create", obj{})
-	if text, isErr := a.tool("sandbox_create", obj{}); !isErr || !strings.Contains(text, "at most 1") {
+	if text, isErr := a.tool("sandbox_create", obj{}); !isErr || !strings.HasPrefix(text, "This session may have at most 1 sandbox at once and has 1.") {
 		t.Fatalf("a create past the cap: (%v) %q", isErr, text)
 	}
 }

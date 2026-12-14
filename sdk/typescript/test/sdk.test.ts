@@ -1292,7 +1292,9 @@ describe("toolkit rules", () => {
       }
     }
     expect((await k.runTool("sandbox_create", {})).isError).toBe(false);
-    expect((await k.runTool("sandbox_create", {})).code).toBe("limit_reached");
+    const over = await k.runTool("sandbox_create", {});
+    expect(over.code).toBe("limit_reached");
+    expect(over.text).toStartWith("This session may have at most 1 sandbox at once and has 1.");
   });
 
   test("the cap cannot be spelt around", async () => {

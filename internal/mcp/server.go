@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/tools"
 )
 
@@ -57,7 +58,7 @@ func (s *Server) instructions() string {
 		text += "This session sees and uses only the sandboxes and snapshots it started; the id of any other one is not found. "
 	}
 	if s.Session.MaxGPUs > 0 {
-		text += fmt.Sprintf("Its sandboxes can hold at most %s at once. ", plural(s.Session.MaxGPUs, "GPU"))
+		text += fmt.Sprintf("Its sandboxes can hold at most %s at once. ", count.Of(s.Session.MaxGPUs, "GPU", "GPUs"))
 	}
 	switch {
 	case s.Session.Keep != nil && *s.Session.Keep:

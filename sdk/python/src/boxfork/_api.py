@@ -27,6 +27,7 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
+from ._words import count
 from .errors import (APIError, BoxforkError, BridgeCut, CommandError, DaemonUnreachable, GPUCheckFailed, NotFound, StepFailed,
                      TooManyRestarts, from_response)
 
@@ -538,8 +539,8 @@ def pool_done(pool: PoolFields, deadline: float, timeout: float) -> bool:
     if pool.last_error:
         raise BoxforkError("the pool's sandboxes cannot be started: " + pool.last_error)
     if time.monotonic() >= deadline:
-        raise TimeoutError("pool %s has %d of %d sandboxes ready after %g seconds"
-                           % (pool.id, pool.ready, pool.size, timeout))
+        raise TimeoutError("pool %s has %d of %s ready after %s"
+                           % (pool.id, pool.ready, count(pool.size, "sandbox", "sandboxes"), count(float(timeout), "second", "seconds")))
     return False
 
 
@@ -885,7 +886,7 @@ def cut_short(path: str, why: Any) -> BoxforkError:
 
 def check_length(path: str, got: int, want: Optional[str]) -> None:
     if want is not None and got != int(want):
-        raise BoxforkError(f"the download of {path} was cut short: {got} of {want} bytes arrived")
+        raise BoxforkError(f"the download of {path} was cut short: {got} of {count(int(want), 'byte', 'bytes')} arrived")
 
 
 class Download:
@@ -948,13 +949,13 @@ def upload_body(f: BinaryIO, size: int, local_path: str) -> Iterator[bytes]:
     while left:
         piece = f.read(min(_PIECE, left))
         if not piece:
-            raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has fewer")
+            raise BoxforkError(f"{local_path} changed size during the upload: it had {count(size, 'byte', 'bytes')}, now it has fewer")
         left -= len(piece)
         if held:
             yield held
         held = piece
     if f.read(1):
-        raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has more")
+        raise BoxforkError(f"{local_path} changed size during the upload: it had {count(size, 'byte', 'bytes')}, now it has more")
     if held:
         yield held
 

@@ -2147,7 +2147,9 @@ class TestToolkitRules(Base):
                 self.assertTrue(r.is_error)
                 self.assertNotEqual(r.code, "limit_reached", r.text)
         self.assertFalse(kit.run_tool("sandbox_create", {}).is_error)
-        self.assertEqual(kit.run_tool("sandbox_create", {}).code, "limit_reached")
+        over = kit.run_tool("sandbox_create", {})
+        self.assertEqual(over.code, "limit_reached")
+        self.assertTrue(over.text.startswith("This session may have at most 1 sandbox at once and has 1."), over.text)
 
     def test_the_cap_cannot_be_spelt_around(self):
         kit = self.kit(max_sandboxes=3)

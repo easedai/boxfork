@@ -645,7 +645,7 @@ func TestOutWithRmKeepsTheSandboxWhenOnlyAHeadStayedBehind(t *testing.T) {
 	}
 	id := s.ids()[0]
 	for _, want := range []string{
-		"entries named HEAD did not come back",
+		"1 entry named HEAD did not come back",
 		"store/HEAD",
 		"--rm did not remove it",
 		"get the work:  boxfork cp --with-git " + id + ":/work work-" + id + "\n",

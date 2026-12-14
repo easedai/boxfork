@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"boxfork/internal/client"
+	"boxfork/internal/count"
 	"boxfork/internal/mcp"
 	"boxfork/internal/sandbox"
 	"boxfork/internal/tools"
@@ -900,10 +901,10 @@ func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error
 	}
 	left := ""
 	if t.skipped > 0 {
-		left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", t.skipped)
+		left = fmt.Sprintf("; %s not copied, because a symlink, a device, a pipe and a socket go nowhere", count.Of(t.skipped, "entry is", "entries are"))
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %d files, %d KiB%s\n",
-		from, to, id, len(t.files), (t.bytes+1023)/1024, left)
+	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %s, %d KiB%s\n",
+		from, to, id, count.Of(len(t.files), "file", "files"), (t.bytes+1023)/1024, left)
 	return nil
 }
 
@@ -916,7 +917,7 @@ func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string, lim
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %d files, %d KiB\n", from, id, to, sum.files, (sum.bytes+1023)/1024)
+	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %s, %d KiB\n", from, id, to, count.Of(sum.files, "file", "files"), (sum.bytes+1023)/1024)
 	sayCopyOut(os.Stderr, sum, lim)
 	return nil
 }
@@ -1171,7 +1172,7 @@ func certificateLine(notAfter string, now time.Time) string {
 	case left <= 0:
 		return "ENDED on " + day + ": clients refuse it until it is renewed"
 	case left < endNear:
-		return fmt.Sprintf("ends on %s, in %d days: renew it", day, int(left.Hours()/24))
+		return fmt.Sprintf("ends on %s, in %s: renew it", day, count.Of(int(left.Hours()/24), "day", "days"))
 	default:
 		return "ends on " + day
 	}

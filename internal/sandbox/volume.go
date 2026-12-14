@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"boxfork/internal/count"
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
 )
@@ -209,7 +210,7 @@ func (m *Manager) createVolume(ctx context.Context, name string) (Volume, error)
 			return Volume{}, fmt.Errorf("counting the volumes: %w", err)
 		}
 		if len(have) >= max {
-			return Volume{}, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d volumes", max)}
+			return Volume{}, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %s", count.Of(max, "volume", "volumes"))}
 		}
 	}
 	v, err := eng.CreateVolume(ctx, volumePrefix+name, map[string]string{LabelManaged: "true", LabelVolume: name})

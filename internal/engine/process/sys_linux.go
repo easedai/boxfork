@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"boxfork/internal/count"
 	"boxfork/internal/guest"
 )
 
@@ -326,7 +327,7 @@ func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%d processes of user %d would not end", live, uid)
+			return fmt.Errorf("%s of user %d would not end", count.Of(live, "process", "processes"), uid)
 		}
 		<-tick()
 	}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"boxfork/internal/count"
 )
 
 // Pool is a set of sandboxes kept started and waiting, all alike, so that a
@@ -131,9 +133,9 @@ func (m *Manager) sizeAllowed(size int, except *poolRecord) error {
 	}
 	switch {
 	case size > max:
-		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %d sandboxes ready", max)}
+		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %s ready", count.Of(max, "sandbox", "sandboxes"))}
 	case others+size > max:
-		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %d sandboxes ready in all its pools, and the other pools keep %d", max, others)}
+		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %s ready in all its pools, and the other pools keep %d", count.Of(max, "sandbox", "sandboxes"), others)}
 	}
 	return nil
 }
