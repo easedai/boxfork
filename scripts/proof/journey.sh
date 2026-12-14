@@ -194,27 +194,38 @@ api DELETE "/v1/snapshots/nosuchsnapshot" >/dev/null
 same "deleting a snapshot that is not there gives 404" "$(cat "$T/status")" 404
 check "with the code snapshot_not_found" grep -q '"snapshot_not_found"' "$T/body"
 
-echo "== 6a. a program or a directory that the sandbox does not have"
-# The words of the container runtime ("OCI runtime exec failed") are not
-# what a person reads, and they do not go to the output of a program that
-# never ran.
+echo "== 6a. a program that cannot start, and a program that writes the words of a runtime"
+# The helper of the sandbox starts the program of a session, and says why
+# one could not start: one sentence on the error output, and the status of
+# a shell, 127 for a program that is not there and 126 for one that cannot
+# be executed. The session opens and carries it; nothing of the container
+# runtime ("OCI runtime exec failed") is what a person reads.
 bx shell --no-tty "$sb" -- no-such-program-of-boxfork >"$T/out" 2>"$T/err"
 same "a session whose program is not there ends with 127, as a shell gives" "$?" 127
 has "and says so on the error output" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
 same "and writes nothing on the output" "$(cat "$T/out")" ""
 check "with no words of the runtime" sh -c "! grep -q OCI '$T/err'"
 bx shell --no-tty --cwd /no/such/dir "$sb" -- ls >/dev/null 2>"$T/err"
-has "a session in a directory that is not there names the directory" "$(cat "$T/err")" 'the directory "/no/such/dir" is not in the sandbox'
+same "a session in a directory that is not there ends with 126" "$?" 126
+has "and names the directory" "$(cat "$T/err")" 'the directory "/no/such/dir" is not in the sandbox'
+bx shell --no-tty "$sb" -- /tmp >/dev/null 2>"$T/err"
+same "a session whose program is a directory ends with 126" "$?" 126
+has "and says that it is a directory" "$(cat "$T/err")" '"/tmp" is a directory and not a program'
 bx exec --cwd /no/such/dir "$sb" ls 2>"$T/err"
-same "a command in a directory that is not there ends with 1" "$?" 1
+same "a command in a directory that is not there ends with 126, its exit_code" "$?" 126
 has "and names the directory, not the shell" "$(cat "$T/err")" 'the directory "/no/such/dir" is not in the sandbox'
 bx exec "$sb" no-such-program-of-boxfork arg 2>"$T/err"
-has "a command whose program is not there names the program" "$(cat "$T/err")" 'the program "no-such-program-of-boxfork" is not in the sandbox'
-n="$(boxes)"
-bx run --no-copy --image ubuntu:24.04 -- no-such-program-of-boxfork >/dev/null 2>"$T/err"
-same "a run whose program is not there ends with 127, as a shell gives" "$?" 127
-has "and says that its program never started" "$(cat "$T/err")" "the program never started"
-check "and leaves no sandbox" until_true 300 sh -c "[ \"\$(docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' ')\" = $n ]"
+same "a command whose program is not there ends with 127, its exit_code" "$?" 127
+has "and names the program" "$(cat "$T/err")" 'the program "no-such-program-of-boxfork" is not in the sandbox'
+# A program that ran keeps its status and its output, whatever it writes.
+bx shell --no-tty "$sb" -- sh -c "echo 'OCI runtime exec failed: exec failed: x'; echo 'Error: crun: x' >&2; exit 1" >"$T/out" 2>"$T/err"
+same "a program that writes the words of a runtime keeps its status" "$?" 1
+same "and its output" "$(cat "$T/out")" "OCI runtime exec failed: exec failed: x"
+same "and its error output" "$(cat "$T/err")" "Error: crun: x"
+bx run --rm --no-copy --image ubuntu:24.04 -- no-such-program-of-boxfork >/dev/null 2>"$T/err"
+same "a run whose program is not there ends with 127, as any program that fails" "$?" 127
+has "and gives the sentence of the helper" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
+lacks "and says nothing of a program that never started" "$(cat "$T/err")" "never started"
 
 echo "== 7. volumes (CLI)"
 bx mkvolume journeyvol >/dev/null

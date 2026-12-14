@@ -39,16 +39,6 @@ type saidStatus struct {
 
 func (s saidStatus) Unwrap() error { return s.error }
 
-// notStartedStatus gives err the status 126 where it is a helper of boxfork
-// that the sandbox could not start: nothing could be executed.
-func notStartedStatus(err error) error {
-	var apiErr *client.Error
-	if errors.As(err, &apiErr) && apiErr.Code == sandbox.CodeNotStarted {
-		return saidStatus{err, 126}
-	}
-	return err
-}
-
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 // wrongLine is a command line that the flag package takes and that is wrong
