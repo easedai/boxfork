@@ -4,8 +4,9 @@
 # project in /work, the exit status of the program, a value of --env that is
 # in the environment of the program and in no place that boxfork keeps,
 # --out, --rm, the sandbox that is kept and the commands that the end
-# prints, an interrupt during the setup, a pipe for the input, and a program
-# that destroys the filesystem of its own sandbox.
+# prints, an interrupt during the setup, a pipe for the input, a program
+# that destroys the filesystem of its own sandbox, and a first run of
+# --no-network, whose setup has the network and whose program has none.
 #
 # It also proves what comes back out of a sandbox. A program in the sandbox
 # fills /work with links, a pipe, a device, a file with the set-uid bit,
@@ -549,6 +550,30 @@ same "a run from the cache works at once after it" "$?" "0"
 lacks "that run did no setup" "$(cat "$T/err11")" "the-setup-ran"
 has "that run has the project in /work" "$out11" "main.py"
 
+echo "== 12. a first run with --no-network: the setup has the network, and the program has none"
+# A setup line of its own, so that no cache of it is there. It ends with
+# status 1 in a sandbox whose one network device is loopback, which is the
+# sandbox of a run with --no-network: so the run ends well only where the
+# setup had the network.
+DEVICES='tail -n +3 /proc/net/dev | grep -vc "^ *lo:"'
+NETSETUP="n=\$($DEVICES); echo \"the setup has \$n network devices\"; test \"\$n\" -gt 0"
+NETMARK="$(printf '%s\n%s' "$IMAGE" "$NETSETUP" | sha256sum | cut -c1-24)"
+out12="$(printf '' | bx run --no-network --image "$IMAGE" --setup "$NETSETUP" --no-copy --timeout 30m --rm \
+	-- /bin/sh -c "echo PROGRAM_DEVICES=\$($DEVICES)" 2>"$T/err12n")"
+same "the first run with --no-network ends well" "$?" "0"
+lacks "its setup had a network device" "$(cat "$T/err12n")" "the setup has 0 network devices"
+has "the run says that the setup had the network and the program has none" "$(cat "$T/err12n")" \
+	"the setup ran with a network; your program runs with none"
+same "the program has no network device but loopback" "$(printf '%s' "$out12" | sed -n 's/^PROGRAM_DEVICES=//p')" "0"
+same "the run kept one cache of that setup" "$(caches "$NETMARK")" "1"
+same "--rm left no sandbox: the sandbox of the setup is gone as well" "$(ids | wc -l | tr -d ' ')" "0"
+same "and no container" "$(boxes)" "0"
+out12b="$(printf '' | bx run --no-network --image "$IMAGE" --setup "$NETSETUP" --no-copy --timeout 30m --rm \
+	-- /bin/sh -c "echo PROGRAM_DEVICES=\$($DEVICES)" 2>"$T/err12b")"
+same "the second run with --no-network ends well" "$?" "0"
+lacks "it starts from the cache and does no setup" "$(cat "$T/err12b")" "the setup has"
+same "its program has no network device but loopback either" "$(printf '%s' "$out12b" | sed -n 's/^PROGRAM_DEVICES=//p')" "0"
+
 # The hostile tree. A program in the sandbox can write anything in /work,
 # and a copy out of a sandbox must bring back plain files and directories
 # and nothing else. This is that program: links that point out of the tree
@@ -806,7 +831,7 @@ check "nothing is left of it" until_true 100 no_sandbox
 
 echo "== 18. nothing is left"
 # The caches of this script are the only snapshots it made.
-for id in $(cache_ids "$MARK") $(cache_ids "$SLOWMARK"); do
+for id in $(cache_ids "$MARK") $(cache_ids "$SLOWMARK") $(cache_ids "$NETMARK"); do
 	bx rmsnapshot "$id" >/dev/null 2>&1
 done
 same "no sandbox is left" "$(ids | wc -l | tr -d ' ')" "0"

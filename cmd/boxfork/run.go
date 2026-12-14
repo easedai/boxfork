@@ -42,7 +42,10 @@ import (
 //     installs the program and keeps the result; each run after it creates
 //     its sandbox from that snapshot and installs nothing. The cache is
 //     found by the metadata of the snapshot, never by a name, so a snapshot
-//     that a person made is never taken for it.
+//     that a person made is never taken for it. --no-network takes the
+//     network from the program and not from the setup, which fetches what
+//     it installs: a first run of --no-network does the setup with the
+//     network and starts the program in a new sandbox from the cache.
 //   - A value of --env goes into one request only: the one that starts the
 //     program. It is never in the request that creates the sandbox, never in
 //     the setup, never in the snapshot or its metadata, and never in what
@@ -644,10 +647,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		seconds := runTimeout.Seconds()
 		create.TimeoutSeconds = &seconds
 	}
-	if opt.noNetwork {
-		off := false
-		create.Network = &off
-	}
 	cached := ""
 	if sp.setup != "" && !opt.fresh {
 		if cached, err = findCache(ctx, c, mark); err != nil {
@@ -656,6 +655,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		if cached != "" {
 			create.Image, create.Snapshot = "", cached
 		}
+	}
+	// --no-network is for the program. A setup fetches what it installs, so
+	// the sandbox it runs in has the network, and the program then gets a
+	// sandbox of its own from the cache, without it.
+	setupHere := sp.setup != "" && cached == ""
+	off := false
+	if opt.noNetwork && !setupHere {
+		create.Network = &off
 	}
 	sb, err := c.Create(ctx, create)
 	if err != nil && ownTimeout {
@@ -705,14 +712,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}()
 
-	// Where the project goes and the program starts.
-	work := workIn(sb)
-	if work == "" {
-		return fmt.Errorf("the daemon gave the sandbox %s no workdir, and in the process isolation mode the project goes below it", sb.ID)
-	}
-	if !opt.noCopy {
-		shell.Cwd = work
-	}
 	if inProcess {
 		// The program is one of this container, and nothing installs it, so
 		// a program that is not there is said before the setup and the copy.
@@ -721,7 +720,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}
 
-	if sp.setup != "" && cached == "" {
+	if setupHere {
 		if err := doSetup(ctx, c, sb.ID, sp.setup); err != nil {
 			return err
 		}
@@ -746,9 +745,32 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if opt.noNetwork {
+			// The program starts as each later run of this setup starts it:
+			// in a new sandbox from the cache, without the network. The
+			// sandbox of the setup goes first, so that its GPUs are free.
+			if err := c.Kill(ctx, sb.ID); err != nil {
+				return fmt.Errorf("removing the sandbox %s of the setup: %s", sb.ID, fromSandbox(err))
+			}
+			create.Image, create.Snapshot, create.Network = "", snap.ID, &off
+			next, err := c.Create(ctx, create)
+			if err != nil {
+				// No sandbox of this run is left, and the cache is whole.
+				keepSandbox = true
+				return fmt.Errorf("the setup is kept, but no sandbox without the network could be started from it: %w", err)
+			}
+			sb = next
+			fmt.Fprintf(os.Stderr, "boxfork: the setup ran with a network; your program runs with none, in the sandbox %s from that snapshot\n", sb.ID)
+		}
 	}
 
+	// Where the project goes and the program starts.
+	work := workIn(sb)
+	if work == "" {
+		return fmt.Errorf("the daemon gave the sandbox %s no workdir, and in the process isolation mode the project goes below it", sb.ID)
+	}
 	if !opt.noCopy {
+		shell.Cwd = work
 		left := ""
 		if project.skipped > 0 {
 			left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", project.skipped)
