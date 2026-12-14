@@ -1032,8 +1032,8 @@ Thus each read from a sandbox has a limit of size, a limit of time, or both:
 | The output of a command, not streamed | 4 MiB for each of the two streams, then the answer says `truncated` | `MaxOutput` in [server.go](../internal/api/server.go) |
 | The error output of a helper process | 16 KiB | `maxStderr` in [docker.go](../internal/engine/docker.go) |
 | What came in the place of the first frame or the first answer line of a helper | 4 KiB | `maxSaid` in [proto.go](../internal/guest/proto.go) |
-| Words of the helper or of the engine in a message for a client | 200 characters | `fromSandbox` in [notstarted.go](../internal/sandbox/notstarted.go) |
-| The message of the helper about a file, for a client | 4096 characters, the length of a path | `fileMessage` in [notstarted.go](../internal/sandbox/notstarted.go) |
+| Words of the engine or of a helper that failed, in a message for a client | 200 characters | `fromSandbox` in [notstarted.go](../internal/sandbox/notstarted.go) |
+| A sentence that the helper builds from a fixed text and paths, for a client: a refusal of a file, why a program cannot start, the interpreter of a script | 4096 characters, the length of a path | `helperSentence` in [notstarted.go](../internal/sandbox/notstarted.go) |
 | The first answer on a kept connection | 15 seconds | `keptHello` in [kept.go](../internal/sandbox/kept.go) |
 | A kept connection that does not take data. Time in which the engine freezes the sandbox does not count. | 10 seconds | `keptStall` in [kept.go](../internal/sandbox/kept.go) |
 | The content of a file | The size that the helper gave in the header, and no more | `ReadFile` in [files.go](../internal/sandbox/files.go) |
@@ -1050,18 +1050,20 @@ Other rules for this boundary:
   A client of a terminal session is a program of the project, and not a client that must keep working.
 - A helper that is stopped or that lies can break only the commands of its own sandbox.
   The client then gets an error, and the daemon opens a new connection for the next command.
-- Each word of the helper or of the engine that goes into a message for a client goes through `cleaned` first, by `fromSandbox` or `fileMessage`.
+- Each word of the helper or of the engine that goes into a message for a client goes through `cleaned` first, by `fromSandbox` or `helperSentence`.
   Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
-  The function keeps a maximum of 200 characters, with `...` at the cut, and makes each run of space one space.
-  It takes out each control character, which a terminal acts on.
+  The function keeps a maximum of 200 characters, or 4096 for a sentence of the helper that names paths, with `...` at the cut.
+  It makes each run of space one space, and takes out each control character, which a terminal acts on.
   It also takes out each format character, such as a mark of direction or a character of zero width.
   `TestWordsOfTheSandboxAreClean` in [notstarted_test.go](../internal/sandbox/notstarted_test.go) holds each such path with a helper that a program replaced.
 - The sentence about a program that did not start comes from the helper.
   Thus a helper that a program replaced can give a wrong cause and a wrong status.
-  It can also end before its first frame. Each call then gets `not_started`, and its words can advise a higher `--pids-limit`.
+  It can also end before its first frame. Each command and file call then gets `not_started`.
+  The message names the limit of processes only when the count of the engine says that the sandbox is at it.
   The daemon decides nothing from the output or the status of a program ([decision 49](decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start)).
-- On Docker, the program of a terminal session starts through the command `start` of the helper.
-  A program that replaced `/.boxfork/guest` thus runs in the place of the program of each new session. It runs in the same sandbox, with the same rights.
+- On Docker, the helper looks at the program of a terminal session before the engine starts it.
+  A program that replaced `/.boxfork/guest` thus answers the look of each new session, and it can end a session at its start. It runs in the same sandbox, with the same rights.
+  The engine starts the program of the session itself, so such a program does not run in the place of that program.
 - The daemon starts a file operation as one helper process with arguments. It does not build a shell command from a path.
 - The state file does not contain the environment variables of a sandbox.
 
