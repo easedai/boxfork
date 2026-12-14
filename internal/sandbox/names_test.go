@@ -249,8 +249,9 @@ func TestTheGPUsOfAContainerLeftAloneStayHeldWhileItRuns(t *testing.T) {
 }
 
 // A daemon of this build starts where an earlier build left its sandboxes:
-// each container named after its sandbox, with no mark, and a state file
-// without one. It finds each sandbox, and each call works on it.
+// each container named after its sandbox, with no mark, a volume with no
+// mark, and a state file of version 1 without one. It finds each sandbox,
+// and each call works on it.
 func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 1, nil)
@@ -269,12 +270,15 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 		t.Fatalf("suspended %v", got)
 	}
 
-	// What 0.4.1 leaves: the name boxfork-<sandbox id>, and no mark.
+	// What 0.4.1 leaves: the name boxfork-<sandbox id>, and no mark. Its
+	// volume has the name boxfork-vol-<name>, and no mark either.
 	for _, c := range e.eng.Containers() {
 		labels := maps.Clone(c.Spec.Labels)
 		delete(labels, LabelDaemon)
 		e.eng.Restyle(c.ID, "boxfork-"+labels[LabelID], labels)
 	}
+	e.eng.DropVolume(onEngine(e.m, "data"))
+	e.eng.AddVolume("boxfork-vol-data", map[string]string{LabelManaged: "true", LabelVolume: "data"})
 	b, err := os.ReadFile(e.cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
@@ -284,6 +288,8 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(st, "daemon")
+	delete(st, "folder")
+	st["version"] = 1
 	if b, err = json.Marshal(st); err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +319,11 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 	if out := say(t, m2, withVolume.ID, "echo volume"); out != "volume" {
 		t.Errorf("the sandbox with a volume said %q", out)
 	}
+	// The volume that its record mounts is the daemon's, under the name
+	// that 0.4.1 gave it.
+	if got := volumes(t, m2); len(got) != 1 || got[0].Name != "data" || !slices.Equal(got[0].Sandboxes, []string{withVolume.ID}) {
+		t.Errorf("the volumes after the upgrade: %+v", got)
+	}
 	if out := say(t, m2, onGPU.ID, "echo gpu"); out != "gpu" {
 		t.Errorf("the sandbox on a GPU said %q", out)
 	}
@@ -333,6 +344,9 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 	}
 	if out := say(t, m2, fork.Sandboxes[0].ID, "echo copy"); out != "copy" {
 		t.Errorf("the fork said %q", out)
+	}
+	if got := mountsOf(t, e, fork.Sandboxes[0].ID); len(got) != 1 || got[0].Volume != "boxfork-vol-data" {
+		t.Errorf("the fork mounts %+v", got)
 	}
 	if _, err := m2.Reset(ctx, withVolume.ID, ResetRequest{Snapshot: snap.ID}); err != nil {
 		t.Fatal(err)

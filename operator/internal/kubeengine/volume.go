@@ -23,6 +23,10 @@ const (
 	annotationLabels = "boxfork.dev/volume-labels"
 )
 
+// PrivateVolumes says that no other API service reaches a volume of this
+// engine: each one reads and deletes only the claims of its own release.
+func (e *Engine) PrivateVolumes() {}
+
 func (e *Engine) volume(pvc *corev1.PersistentVolumeClaim) engine.Volume {
 	var labels map[string]string
 	json.Unmarshal([]byte(pvc.Annotations[annotationLabels]), &labels)

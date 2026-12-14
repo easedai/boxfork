@@ -5,11 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 )
+
+// stateVersion is the version of the state file of this build. Version 2:
+// the volumes that the daemon makes have its mark, and Adopted names the
+// volumes without it that the daemon owns. Each earlier build wrote version
+// 1, and a state file of version 1 makes the daemon take over the volumes
+// that the file and --volume name (Manager.adoptVolumes). A new state file
+// has version 2 from the start.
+const stateVersion = 2
 
 // stateFile is what is kept on disk. It holds no environment variables or
 // other values a sandbox was given: those may be secrets.
@@ -20,12 +29,17 @@ type stateFile struct {
 	// state file of 0.4.1 or earlier has neither, and one of the first build
 	// with a mark has no Folder. CopiedFrom is the mark of the folder that
 	// this one is a copy of, if it is one.
-	Daemon     string        `json:"daemon,omitempty"`
-	Folder     string        `json:"folder,omitempty"`
-	CopiedFrom string        `json:"copied_from,omitempty"`
-	Sandboxes  []*record     `json:"sandboxes"`
-	Snapshots  []*snapRecord `json:"snapshots,omitempty"`
-	Pools      []*poolRecord `json:"pools,omitempty"`
+	Daemon     string `json:"daemon,omitempty"`
+	Folder     string `json:"folder,omitempty"`
+	CopiedFrom string `json:"copied_from,omitempty"`
+	// Adopted are the volumes without the mark of this daemon that it owns,
+	// by the name each goes by, with the engine's name of each: volumes of
+	// an earlier build, and volumes that --adopt-volume named. They belong
+	// to the mark: a copy of the data folder has none of them.
+	Adopted   map[string]string `json:"adopted_volumes,omitempty"`
+	Sandboxes []*record         `json:"sandboxes"`
+	Snapshots []*snapRecord     `json:"snapshots,omitempty"`
+	Pools     []*poolRecord     `json:"pools,omitempty"`
 	// Discarded are snapshot ids whose files must not stay on the engine:
 	// snapshots that failed, or were being taken when the daemon stopped
 	// (the zero time). They are named here before the engine is asked to
@@ -68,7 +82,8 @@ func Mark(path string) (mark, copiedFrom string, err error) {
 		return st.Daemon, copiedFrom, err
 	}
 	if st.Version == 0 {
-		st.Version = 1
+		// A new state file: no earlier build had this data folder.
+		st.Version = stateVersion
 	}
 	return st.Daemon, copiedFrom, writeState(path, st)
 }
@@ -77,8 +92,9 @@ func Mark(path string) (mark, copiedFrom string, err error) {
 // in. A file with no mark gets a new one. A file whose mark was made in
 // another folder is a copy: it gets a new mark, and the old one goes to
 // CopiedFrom, because the daemon of that folder still puts the old one on
-// its containers. A file of the first build with a mark has no folder yet,
-// and keeps its mark. changed is whether st changed.
+// its containers. The copy owns none of the volumes that the original took
+// over. A file of the first build with a mark has no folder yet, and keeps
+// its mark. changed is whether st changed.
 func settleMark(st *stateFile, path string) (copiedFrom string, changed bool, err error) {
 	here := ""
 	if path != "" {
@@ -99,7 +115,7 @@ func settleMark(st *stateFile, path string) (copiedFrom string, changed bool, er
 		return "", true, nil
 	}
 	copiedFrom = st.Daemon
-	st.Daemon, st.Folder, st.CopiedFrom = randID(""), here, copiedFrom
+	st.Daemon, st.Folder, st.CopiedFrom, st.Adopted = randID(""), here, copiedFrom, nil
 	return copiedFrom, true, nil
 }
 
@@ -109,7 +125,10 @@ func (m *Manager) save() error {
 	if path == "" {
 		return nil
 	}
-	st := stateFile{Version: 1, Daemon: m.daemon, Folder: m.folder, CopiedFrom: m.copiedFrom, Sandboxes: make([]*record, 0, len(m.boxes))}
+	st := stateFile{Version: stateVersion, Daemon: m.daemon, Folder: m.folder, CopiedFrom: m.copiedFrom, Sandboxes: make([]*record, 0, len(m.boxes))}
+	if len(m.adopted) > 0 {
+		st.Adopted = maps.Clone(m.adopted)
+	}
 	for _, rec := range m.boxes {
 		st.Sandboxes = append(st.Sandboxes, rec)
 	}

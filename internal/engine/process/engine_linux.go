@@ -289,6 +289,11 @@ func (e *Engine) NoTrusted() string {
 // try it with a pair of trial sandboxes at every start.
 func (e *Engine) CheckSnapshots() string { return "" }
 
+// PrivateVolumes says that no other daemon reaches a volume of this
+// engine: its folder is in the data folder of this daemon. A copy of the
+// data folder has copies of the volumes, which are the copy's own.
+func (e *Engine) PrivateVolumes() {}
+
 // EnsureImage answers for the one image a sandbox may name, and for the
 // snapshots this engine has taken. It never fetches anything: a sandbox
 // uses the programs of the container the daemon runs in.

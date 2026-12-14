@@ -136,6 +136,8 @@ func serve(args []string) error {
 	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
 	fl.Var(&defaultVolumes, "volume", "volume to mount into every new sandbox, as name:/path, or name:/path:ro for read-only, such as models:/models:ro for a model cache all sandboxes share; made if it does not exist; may be repeated")
+	var adoptVolumes adoptFlag
+	fl.Var(&adoptVolumes, "adopt-volume", "a volume of boxfork without the mark of this daemon that this daemon takes over and keeps from then on, by the name that docker volume ls shows, such as boxfork-vol-models: a volume of an earlier build, or one of the original of a copied data directory; the log of the start names each one; may be repeated")
 	tlsCert := fl.String("tls-cert", "", "certificate file (PEM, with its chain) to serve the API over HTTPS; needs --tls-key")
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	var dns addrFlag
@@ -381,6 +383,7 @@ func serve(args []string) error {
 		ConnectionIdle: connIdle,
 		Version:        version,
 		DefaultVolumes: defaultVolumes,
+		AdoptVolumes:   adoptVolumes,
 		DNS:            dns,
 		HostDNS:        hostDNS,
 		NoLimits:       noLimits,

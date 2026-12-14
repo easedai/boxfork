@@ -170,7 +170,7 @@ func TestARefusalNamesTheContainerLeftAloneThatHoldsItsObject(t *testing.T) {
 	t.Run("a volume", func(t *testing.T) {
 		e := setup(t, 0, nil)
 		mustVolume(t, e.m, "vold")
-		id := start(t, e, engine.CreateSpec{Name: "boxfork-sbx_old", Labels: old, Mounts: []engine.Mount{{Volume: volumePrefix + "vold", Path: "/data"}}})
+		id := start(t, e, engine.CreateSpec{Name: "boxfork-sbx_old", Labels: old, Mounts: []engine.Mount{{Volume: onEngine(e.m, "vold"), Path: "/data"}}})
 		m2, err := New(ctx, e.cfg)
 		if err != nil {
 			t.Fatal(err)

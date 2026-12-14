@@ -382,6 +382,11 @@ type Config struct {
 	// DefaultVolumes are mounted into every new sandbox. They are made at
 	// startup where they do not exist.
 	DefaultVolumes []Mount
+	// AdoptVolumes are volumes of boxfork without the mark of this daemon,
+	// by the engine's name, that the daemon takes over at its start: of an
+	// earlier build, or of the original of a copied data folder. The state
+	// file keeps each one that it took over. See adoptVolumes.
+	AdoptVolumes []string
 	// DNS are the name servers every sandbox with a network is given. Left
 	// empty, a sandbox keeps the ones the engine gave it, except under
 	// gVisor, where the engine's own resolver cannot be reached and the
@@ -634,6 +639,10 @@ type Manager struct {
 
 	// volMu is held while a volume is created or deleted.
 	volMu sync.Mutex
+	// adopted are the volumes without this daemon's mark that it owns, by
+	// name, with the engine's name of each; see adoptVolumes. It is changed
+	// under m.mu, and the state file keeps it.
+	adopted map[string]string
 	// volPending counts, by volume, the sandboxes being made that will mount
 	// it, and volDeleting marks volumes being deleted. Between them no
 	// volume is deleted from under a sandbox that is starting.
@@ -696,9 +705,6 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		bridgeWait: bridgeOpen,
 	}
 	m.setup = m.setupOf()
-	if err := m.ensureDefaultVolumes(ctx); err != nil {
-		return nil, err
-	}
 
 	state, err := loadState(cfg.StatePath)
 	if err != nil {
@@ -715,7 +721,20 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		cfg.Log.Warn(CopiedWarning, "mark", state.Daemon, "mark_of_the_original", copied)
 	}
 	m.daemon, m.folder, m.copiedFrom = state.Daemon, state.Folder, state.CopiedFrom
+	m.adopted = maps.Clone(state.Adopted)
+	if m.adopted == nil {
+		m.adopted = map[string]string{}
+	}
 	saved := state.Sandboxes
+	// The volumes come before the records: the volumes that a record of an
+	// earlier build mounts are the daemon's own, also when the start drops
+	// the record.
+	if err := m.adoptVolumes(ctx, state.Version == 1, saved); err != nil {
+		return nil, err
+	}
+	if err := m.ensureDefaultVolumes(ctx); err != nil {
+		return nil, err
+	}
 	for id, at := range state.Discarded {
 		if at.IsZero() {
 			// It was being saved when the daemon stopped. The engine may

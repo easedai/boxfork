@@ -327,6 +327,16 @@ type Renamer interface {
 	Rename(ctx context.Context, id, name string) error
 }
 
+// PrivateVolumes is an engine whose volumes no other daemon reaches: the
+// process engine keeps them in the data folder of its daemon, and the engine
+// of Kubernetes keeps them to the release of its API service. A daemon takes
+// each volume of boxfork on such an engine as its own, whatever mark it has.
+// On an engine without it, such as Docker, each daemon of the engine sees
+// each volume, and a volume belongs to the daemon whose mark it has.
+type PrivateVolumes interface {
+	PrivateVolumes()
+}
+
 // ErrExists reports a volume or a container whose name is taken.
 var ErrExists = errors.New("already exists")
 

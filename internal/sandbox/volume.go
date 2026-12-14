@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -17,21 +18,46 @@ import (
 
 // A volume is storage that outlives sandboxes: a sandbox mounts it at a
 // path, and what is written there is still there for the next sandbox that
-// mounts it. The engine keeps the volumes; boxfork keeps no list of its
-// own, so a lost state file loses no volume.
+// mounts it. The engine keeps the volumes, each with the mark of the daemon
+// that made it (LabelDaemon), so a lost state file loses no volume. The
+// state file keeps only the engine's names of the volumes without that mark
+// that the daemon owns: those of an earlier build, and those a person gave
+// it with --adopt-volume (Config.AdoptVolumes).
+//
+// One engine can serve more daemons than one, each with a data folder of
+// its own. A daemon lists, mounts and deletes only its own volumes, and a
+// request for a volume of another daemon gets the answer for a volume that
+// is not there. An engine that keeps its volumes to one daemon
+// (engine.PrivateVolumes) has no volume of another daemon to keep out.
 
 // LabelVolume marks an engine volume as an boxfork volume and carries the
 // name it goes by.
 const LabelVolume = "boxfork.volume"
 
-// volumePrefix is put before a volume's name to make the engine's name for
-// it, which keeps boxfork's volumes apart from any others on the machine.
+// volumePrefix starts the engine's name of each volume of boxfork, which
+// keeps boxfork's volumes apart from any others on the machine. The engine's
+// name of a volume that a daemon of this build makes is the prefix, the mark
+// of the daemon, "-" and the name of the volume, so that two daemons of one
+// engine can each have a volume of the same name. An earlier build, and an
+// engine with private volumes, give the prefix and the name only.
 const volumePrefix = "boxfork-vol-"
 
 // MaxMounts is the most volumes one sandbox can mount.
 const MaxMounts = 16
 
 var volumeName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+
+// engineVolumeName is the form of the engine's name of a volume of boxfork.
+var engineVolumeName = regexp.MustCompile(`^boxfork-vol-[a-z0-9][a-z0-9_.-]{0,99}$`)
+
+// CheckAdoptVolume checks a value of --adopt-volume: the engine's name of a
+// volume of boxfork, as docker volume ls shows it.
+func CheckAdoptVolume(en string) error {
+	if !engineVolumeName.MatchString(en) {
+		return fmt.Errorf("%q is not the engine's name of a volume of boxfork: give the name that docker volume ls shows, which starts with %s", en, volumePrefix)
+	}
+	return nil
+}
 
 // ErrVolumeNotFound reports a volume that does not exist.
 var ErrVolumeNotFound = errors.New("volume not found")
@@ -108,12 +134,53 @@ func (m *Manager) withDefaults(mounts []Mount) []Mount {
 	return out
 }
 
-// engineVolume returns the engine's volume of that name if it is one of
-// boxfork's, and ErrVolumeNotFound otherwise: a volume somebody else made
-// on this machine is not one a sandbox can reach.
+// privateVolumes reports whether no other daemon reaches the volumes of
+// this daemon's engine.
+func (m *Manager) privateVolumes() bool {
+	_, ok := m.cfg.Engine.(engine.PrivateVolumes)
+	return ok
+}
+
+// newEngineName is the engine's name of a volume that this daemon makes.
+func (m *Manager) newEngineName(name string) string {
+	if m.privateVolumes() {
+		return volumePrefix + name
+	}
+	return volumePrefix + m.daemon + "-" + name
+}
+
+// engineName is the engine's name of this daemon's volume of that name:
+// the one it took over, if it took over one, or else the one it makes.
+// The caller does not hold m.mu.
+func (m *Manager) engineName(name string) (string, bool) {
+	m.mu.Lock()
+	adopted, ok := m.adopted[name]
+	m.mu.Unlock()
+	if ok {
+		return adopted, true
+	}
+	return m.newEngineName(name), false
+}
+
+// mine reports whether v is this daemon's volume of that name, where en is
+// the engine's name that the daemon gives that volume and adopted says if
+// the daemon took the volume over. A volume that it made has its mark; one
+// of another daemon has another mark, and one of an earlier build none.
+func (m *Manager) mine(v engine.Volume, name, en string, adopted bool) bool {
+	if v.Name != en || v.Labels[LabelManaged] != "true" || v.Labels[LabelVolume] != name {
+		return false
+	}
+	return adopted || m.privateVolumes() || v.Labels[LabelDaemon] == m.daemon
+}
+
+// engineVolume returns the engine's volume of that name if it is this
+// daemon's, and ErrVolumeNotFound otherwise: a volume of another daemon, and
+// one somebody else made on this machine, is not one a sandbox can reach.
+// The answer is the same as for a name that no volume has.
 func (m *Manager) engineVolume(ctx context.Context, name string) (engine.Volume, error) {
-	v, err := m.cfg.Engine.Volume(ctx, volumePrefix+name)
-	if errors.Is(err, engine.ErrNotFound) || (err == nil && (v.Labels[LabelManaged] != "true" || v.Labels[LabelVolume] != name)) {
+	en, adopted := m.engineName(name)
+	v, err := m.cfg.Engine.Volume(ctx, en)
+	if errors.Is(err, engine.ErrNotFound) || (err == nil && !m.mine(v, name, en, adopted)) {
 		return engine.Volume{}, fmt.Errorf("%w: %s", ErrVolumeNotFound, name)
 	}
 	if err != nil {
@@ -122,17 +189,41 @@ func (m *Manager) engineVolume(ctx context.Context, name string) (engine.Volume,
 	return v, nil
 }
 
-// ownVolumes returns the engine's volumes that are boxfork's, by the same
-// test engineVolume applies: the engine's own filtering is not relied on.
-func (m *Manager) ownVolumes(ctx context.Context) ([]engine.Volume, error) {
+// boxforkVolumes returns the engine's volumes of boxfork, of every daemon,
+// each with the name that it goes by. The engine's own filtering is not
+// relied on.
+func (m *Manager) boxforkVolumes(ctx context.Context) ([]engine.Volume, error) {
 	all, err := m.cfg.Engine.Volumes(ctx, LabelManaged+"=true")
 	if err != nil {
 		return nil, err
 	}
 	out := all[:0:0]
 	for _, v := range all {
+		if v.Labels[LabelManaged] == "true" && volumeName.MatchString(v.Labels[LabelVolume]) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// ownVolumes returns this daemon's volumes on the engine, by the same test
+// engineVolume applies.
+func (m *Manager) ownVolumes(ctx context.Context) ([]engine.Volume, error) {
+	all, err := m.boxforkVolumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	adopted := maps.Clone(m.adopted)
+	m.mu.Unlock()
+	out := all[:0:0]
+	for _, v := range all {
 		name := v.Labels[LabelVolume]
-		if v.Labels[LabelManaged] == "true" && volumeName.MatchString(name) && v.Name == volumePrefix+name {
+		en, ok := adopted[name]
+		if !ok {
+			en = m.newEngineName(name)
+		}
+		if m.mine(v, name, en, ok) {
 			out = append(out, v)
 		}
 	}
@@ -203,6 +294,18 @@ func (m *Manager) CreateVolume(ctx context.Context, name string) (Volume, error)
 // createVolume is CreateVolume for callers that hold m.volMu.
 func (m *Manager) createVolume(ctx context.Context, name string) (Volume, error) {
 	eng := m.cfg.Engine
+	// The engine's name of a new volume is not the one of a volume that the
+	// daemon took over, so the engine cannot say that the name is taken.
+	if _, err := m.engineVolume(ctx, name); err == nil {
+		return Volume{}, &ExistsError{fmt.Sprintf("a volume named %s already exists", name)}
+	} else if !errors.Is(err, ErrVolumeNotFound) {
+		return Volume{}, err
+	}
+	// A volume that the daemon took over and that is gone, such as one a
+	// person removed with docker, leaves its name free.
+	if err := m.forgetAdopted(name); err != nil {
+		return Volume{}, err
+	}
 	if max := m.cfg.MaxVolumes; max > 0 {
 		have, err := m.ownVolumes(ctx)
 		if err != nil {
@@ -212,11 +315,13 @@ func (m *Manager) createVolume(ctx context.Context, name string) (Volume, error)
 			return Volume{}, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d volumes", max)}
 		}
 	}
-	v, err := eng.CreateVolume(ctx, volumePrefix+name, map[string]string{LabelManaged: "true", LabelVolume: name})
+	en := m.newEngineName(name)
+	v, err := eng.CreateVolume(ctx, en, map[string]string{LabelManaged: "true", LabelVolume: name, LabelDaemon: m.daemon})
 	if errors.Is(err, engine.ErrExists) {
 		if _, mine := m.engineVolume(ctx, name); mine != nil {
-			// The engine's name is taken by a volume that is not boxfork's.
-			return Volume{}, &ExistsError{fmt.Sprintf("the container engine already has a volume named %s%s that boxfork did not make; choose another name", volumePrefix, name)}
+			// The engine's name is taken by a volume that is not this
+			// daemon's.
+			return Volume{}, &ExistsError{fmt.Sprintf("the container engine already has a volume named %s that this daemon did not make; choose another name", en)}
 		}
 		return Volume{}, &ExistsError{fmt.Sprintf("a volume named %s already exists", name)}
 	}
@@ -265,7 +370,8 @@ func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 	}
 	m.volMu.Lock()
 	defer m.volMu.Unlock()
-	if _, err := m.engineVolume(ctx, name); err != nil {
+	v, err := m.engineVolume(ctx, name)
+	if err != nil {
 		return err
 	}
 	if p := m.defaultPath(name); p != "" {
@@ -300,14 +406,14 @@ func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 		m.mu.Unlock()
 	}()
 
-	err := m.cfg.Engine.RemoveVolume(ctx, volumePrefix+name)
+	err = m.cfg.Engine.RemoveVolume(ctx, v.Name)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		return fmt.Errorf("%w: %s", ErrVolumeNotFound, name)
 	case errors.Is(err, engine.ErrInUse):
 		// No sandbox has it. A container that the start left alone holds
 		// it for good; otherwise this is a container on its way out.
-		if who := m.heldBy(func(s stranger) bool { return slices.Contains(s.volumes, volumePrefix+name) }); who != "" {
+		if who := m.heldBy(func(s stranger) bool { return slices.Contains(s.volumes, v.Name) }); who != "" {
 			return &InUseError{fmt.Sprintf("volume %s is in use: %s", name, who)}
 		}
 		return &InUseError{fmt.Sprintf("volume %s is still held by a container that is being removed; try again in a moment", name)}
@@ -315,7 +421,7 @@ func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 		return fmt.Errorf("deleting volume %s: %w", name, err)
 	}
 	m.cfg.Log.Info("volume deleted", "name", name)
-	return nil
+	return m.forgetAdopted(name)
 }
 
 func plural(n int, one, many string) string {
@@ -348,6 +454,131 @@ func (m *Manager) ensureDefaultVolumes(ctx context.Context) error {
 	return nil
 }
 
+// forgetAdopted forgets that the daemon took over the volume of that name,
+// for a volume that is gone. The caller does not hold m.mu.
+func (m *Manager) forgetAdopted(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.adopted[name]; !ok {
+		return nil
+	}
+	delete(m.adopted, name)
+	return m.save()
+}
+
+// What a daemon says at its start of a volume of boxfork that it does not
+// own and that can be its own all the same.
+const (
+	VolumeOfEarlierBuild = "this daemon does not list, mount or delete a volume of an earlier build that no record of its state file and no --volume names: another daemon of this engine can own it. If this daemon owns it, start the daemon once with the flag that take_over gives"
+	VolumeOfOriginal     = "this daemon does not list, mount or delete a volume with the mark of the data folder that this one is a copy of: the daemon of that folder owns it. If that daemon is gone for good, start this daemon once with the flag that take_over gives"
+)
+
+// adoptVolumes gives the daemon, at its start, the volumes without its mark
+// that it owns, and says which volumes that it can own it leaves alone.
+// earlier says that an earlier build wrote the state file, and saved are the
+// records of that file. The daemon then takes over each volume of an
+// earlier build that a record mounts or that --volume names: these show the
+// volume to be its own. It leaves each other volume of an earlier build:
+// another daemon of the engine can own it, and the state of an earlier
+// build does not say. A volume that nobody can delete through the API is a
+// smaller harm than a volume that the wrong daemon deletes. A person gives
+// the daemon such a volume, or one of the original of a copied data folder,
+// with --adopt-volume (Config.AdoptVolumes).
+//
+// Each take-over is in the state file from then on. The daemon of a copy of
+// the data folder has none of them (settleMark).
+func (m *Manager) adoptVolumes(ctx context.Context, earlier bool, saved []*record) error {
+	if m.privateVolumes() {
+		return nil
+	}
+	if earlier {
+		names := map[string]bool{}
+		for _, rec := range saved {
+			if rec == nil {
+				continue
+			}
+			for _, mt := range rec.Volumes {
+				names[mt.Name] = true
+			}
+		}
+		for _, d := range m.cfg.DefaultVolumes {
+			names[d.Name] = true
+		}
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			if !volumeName.MatchString(name) {
+				continue
+			}
+			en := volumePrefix + name
+			v, err := m.cfg.Engine.Volume(ctx, en)
+			if errors.Is(err, engine.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("looking up volume %s: %w", en, err)
+			}
+			if v.Labels[LabelManaged] != "true" || v.Labels[LabelVolume] != name || v.Labels[LabelDaemon] != "" {
+				continue
+			}
+			m.adopted[name] = en
+			m.cfg.Log.Info("this daemon takes over a volume of an earlier build that a record of its state file or its --volume names", "volume", en, "name", name)
+		}
+	}
+	for _, en := range m.cfg.AdoptVolumes {
+		m.adoptOne(ctx, en)
+	}
+	all, err := m.boxforkVolumes(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the volumes: %w", err)
+	}
+	for _, v := range all {
+		name := v.Labels[LabelVolume]
+		en, ok := m.adopted[name]
+		if !ok {
+			en = m.newEngineName(name)
+		}
+		if m.mine(v, name, en, ok) {
+			continue
+		}
+		switch mark := v.Labels[LabelDaemon]; {
+		case mark == "":
+			m.cfg.Log.Warn(VolumeOfEarlierBuild, "volume", v.Name, "name", name, "take_over", "--adopt-volume "+v.Name)
+		case mark == m.copiedFrom:
+			m.cfg.Log.Warn(VolumeOfOriginal, "volume", v.Name, "name", name, "its_mark", mark, "mark", m.daemon, "take_over", "--adopt-volume "+v.Name)
+		}
+	}
+	return nil
+}
+
+// adoptOne takes over the volume that the engine has under the name en,
+// for --adopt-volume. A volume that is not there or not one of boxfork's,
+// and a volume of a name that the daemon has already, it leaves, with a
+// warning: the daemon starts all the same.
+func (m *Manager) adoptOne(ctx context.Context, en string) {
+	v, err := m.cfg.Engine.Volume(ctx, en)
+	if err != nil {
+		m.cfg.Log.Warn("--adopt-volume: this daemon takes over no volume of that name", "volume", en, "error", err)
+		return
+	}
+	name := v.Labels[LabelVolume]
+	if v.Labels[LabelManaged] != "true" || !volumeName.MatchString(name) || !strings.HasPrefix(en, volumePrefix) {
+		m.cfg.Log.Warn("--adopt-volume: the volume is not a volume of boxfork, and this daemon does not take it over", "volume", en)
+		return
+	}
+	have, err := m.engineVolume(ctx, name)
+	switch {
+	case err == nil && have.Name == en:
+		return
+	case err == nil:
+		m.cfg.Log.Warn("--adopt-volume: this daemon has a volume of that name already, and does not take over a second one. Delete the volume of this daemon first if you do not need it", "volume", en, "name", name, "volume_of_this_daemon", have.Name)
+		return
+	case !errors.Is(err, ErrVolumeNotFound):
+		m.cfg.Log.Warn("--adopt-volume: this daemon takes over no volume of that name", "volume", en, "error", err)
+		return
+	}
+	m.adopted[name] = en
+	m.cfg.Log.Info("this daemon takes over a volume that --adopt-volume names", "volume", en, "name", name, "its_mark", readMark(v.Labels[LabelDaemon]))
+}
+
 // engineMounts checks that every volume a sandbox is to mount is there, and
 // returns the mounts as the engine takes them. An engine asked to mount a
 // volume it does not have makes an empty one of that name and says nothing,
@@ -355,10 +586,11 @@ func (m *Manager) ensureDefaultVolumes(ctx context.Context) error {
 func (m *Manager) engineMounts(ctx context.Context, mounts []Mount) ([]engine.Mount, error) {
 	out := make([]engine.Mount, 0, len(mounts))
 	for _, mt := range mounts {
-		if _, err := m.engineVolume(ctx, mt.Name); err != nil {
+		v, err := m.engineVolume(ctx, mt.Name)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, engine.Mount{Volume: volumePrefix + mt.Name, Path: mt.Path, ReadOnly: mt.ReadOnly})
+		out = append(out, engine.Mount{Volume: v.Name, Path: mt.Path, ReadOnly: mt.ReadOnly})
 	}
 	return out, nil
 }

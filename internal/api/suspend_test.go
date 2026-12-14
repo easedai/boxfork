@@ -210,7 +210,8 @@ func TestASuspendedSandboxThatCannotComeBackOverTheAPI(t *testing.T) {
 	if got := mgr.Reclaim(ctx); len(got) != 1 {
 		t.Fatalf("suspended %v", got)
 	}
-	eng.DropVolume("boxfork-vol-data")
+	// The engine's name of the volume holds the mark of the daemon.
+	eng.DropVolume("boxfork-vol-" + mgr.Mark() + "-data")
 	ep := "/v1/sandboxes/" + sb.ID
 	for _, req := range []struct {
 		method, path string
