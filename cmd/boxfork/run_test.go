@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"boxfork/internal/sandbox"
 )
@@ -251,6 +253,90 @@ func TestRunWithoutTheNetworkKeepsTheSetupWhereNoSandboxIsOffTheNetwork(t *testi
 		if strings.HasSuffix(r.path, "/shell") {
 			t.Errorf("a session was opened, and no sandbox of the program exists")
 		}
+	}
+}
+
+// A signal while the daemon removes the sandbox of the setup does not cut
+// the removal. The daemon finishes a removal whose client went away, so a run
+// that gave up on the answer said that the sandbox could not be removed and
+// was left to expire, after a second removal that the daemon answered with
+// 404. The run waits for the answer, keeps the cache of the setup that
+// finished, starts no sandbox for the program, and says that it was asked to
+// stop.
+//
+// The removal takes a second in the stub. The signal goes within that
+// second, and the run gives up on the answer at once or never.
+func TestASignalWhileTheSandboxOfTheSetupGoesLetsTheRemovalFinish(t *testing.T) {
+	defaultSignals(t, syscall.SIGINT)
+	c, s := newStub(t, func(s *stub) { s.killTakes = time.Second })
+	r := c.start("run", "--no-network", "--no-copy", "--image", "python:3.12", "--setup", "pip install the-tool", "--", "the-tool")
+	if !await(t, func() bool { return len(s.kills()) > 0 }) {
+		t.Fatal("the sandbox of the setup was not removed")
+	}
+	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	o := r.waitAtMost("SIGINT while the sandbox of the setup goes")
+	if o.status != 1 || !strings.Contains(o.stderr, "boxfork run was asked to stop") {
+		t.Errorf("status %d, %q; want 1 and that boxfork run was asked to stop", o.status, o.stderr)
+	}
+	for _, not := range []string{"could not be removed", "left to expire", "context canceled"} {
+		if strings.Contains(o.stderr, not) {
+			t.Errorf("the run says %q:\n%s", not, o.stderr)
+		}
+	}
+	if made, killed := s.ids(), s.kills(); !reflect.DeepEqual(made, []string{"sbx_stub0"}) || !reflect.DeepEqual(killed, made) {
+		t.Errorf("the run made %v and removed %v, want the sandbox of the setup made and removed one time", made, killed)
+	}
+	if len(s.snaps()) != 1 {
+		t.Errorf("snapshots %v, want the cache of the setup", s.snaps())
+	}
+	for _, r := range s.all() {
+		if r.method == "DELETE" && strings.HasPrefix(r.path, "/v1/snapshots/") {
+			t.Errorf("the run deleted the cache of a setup that finished: %s", r.path)
+		}
+	}
+}
+
+// A sandbox that the daemon does not know is gone, which is what the removal
+// asks for. The clean-up of a run whose setup failed in such a sandbox said
+// that the sandbox could not be removed and was left to expire.
+func TestTheCleanUpOfARunTakesASandboxThatIsGoneAsRemoved(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.vanished = true
+		s.setupExit = 1
+	})
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d after a setup that failed, want 1:\n%s", o.status, o.stderr)
+	}
+	if made, killed := s.ids(), s.kills(); !reflect.DeepEqual(killed, made) {
+		t.Errorf("the run made %v and asked to remove %v, want each one time", made, killed)
+	}
+	for _, not := range []string{"could not be removed", "left to expire"} {
+		if strings.Contains(o.stderr, not) {
+			t.Errorf("the run says %q of a sandbox that is gone:\n%s", not, o.stderr)
+		}
+	}
+}
+
+// The sandbox of the setup of a run --no-network that the daemon does not
+// know is gone as well, so the run goes on to the program. It stopped with
+// the message that the sandbox of the setup could not be removed.
+func TestRunWithoutTheNetworkGoesOnWhenTheSandboxOfTheSetupIsGone(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.vanished = true })
+	o := c.run("run", "--no-network", "--no-copy", "--image", "python:3.12", "--setup", "pip install the-tool", "--", "the-tool")
+	if o.status != 0 || strings.Contains(o.stderr, "removing the sandbox") {
+		t.Fatalf("status %d, want the 0 of the program:\n%s", o.status, o.stderr)
+	}
+	var sessionIn []string
+	for _, r := range s.all() {
+		if strings.HasSuffix(r.path, "/shell") {
+			sessionIn = append(sessionIn, r.path)
+		}
+	}
+	if !reflect.DeepEqual(sessionIn, []string{"/v1/sandboxes/sbx_stub1/shell"}) {
+		t.Errorf("the sessions were %v, want the program in sbx_stub1", sessionIn)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -455,9 +456,14 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 //     names that directory.
 //
 // And in one place it is not: a destination that ends with a separator is a
-// directory, and the copy makes it as mkdir -p does. cp and docker cp refuse
-// it. The person wrote that it is a directory, and the first copy out of a
-// sandbox goes into ./out/.
+// directory, and the copy makes it as mkdir -p does (makeDir). cp and docker
+// cp refuse it. The person wrote that it is a directory, and the first copy
+// out of a sandbox goes into ./out/.
+//
+// No path of the destination goes through filepath.Clean. The kernel reads a
+// .. after a link as the parent of the target of the link, and Clean takes
+// the link and the .. away together, so a cleaned path can name a directory
+// other than the one that the copy looked at.
 func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) error {
 	one, p := pace(ctx, lim.stall)
 	defer p.done()
@@ -472,7 +478,7 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	// After the read is open, so that a path of the sandbox that is not there
 	// makes no directory.
 	if strings.HasSuffix(to, "/") || strings.HasSuffix(to, string(filepath.Separator)) {
-		if err := os.MkdirAll(to, dirMode); err != nil {
+		if err := makeDir(to); err != nil {
 			return err
 		}
 	}
@@ -480,15 +486,15 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	// that is a directory. os.Stat and not os.Lstat: a link that the person
 	// made to a directory is that directory.
 	if st, serr := os.Stat(to); serr == nil && st.IsDir() {
-		to = filepath.Join(to, filepath.Base(from))
+		to = strings.TrimRight(to, string(filepath.Separator)) + string(filepath.Separator) + filepath.Base(from)
 	}
 	// Beside the destination and then renamed, so a copy that is cut short
 	// never leaves half a file under the real name, and a link that is there
 	// is replaced and not written through.
 	var name [8]byte
 	rand.Read(name[:])
-	dir := filepath.Dir(to)
-	tmpName := filepath.Join(dir, ".boxfork-cp-"+hex.EncodeToString(name[:]))
+	dir := parentOf(to)
+	tmpName := strings.TrimRight(dir, string(filepath.Separator)) + string(filepath.Separator) + ".boxfork-cp-" + hex.EncodeToString(name[:])
 	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, modeFor(body.Mode))
 	if err != nil {
 		// The person named the destination and never the temporary file, so
@@ -498,6 +504,14 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 			err = pe.Err
 		}
 		if errors.Is(err, fs.ErrNotExist) {
+			// The advice of this message must be one that the copy then
+			// takes: makeDir refuses a link to nothing and a path with ..
+			if why := inTheWay(dir); why != nil {
+				return why
+			}
+			if dotDot(dir) {
+				return fmt.Errorf("the directory %s does not exist; make it first", dir)
+			}
 			return fmt.Errorf("the directory %s does not exist; make it first, or give %s as the destination and boxfork cp makes it", dir, dir+string(filepath.Separator))
 		}
 		return fmt.Errorf("writing in the directory %s: %v", dir, err)
@@ -507,9 +521,14 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 	if err := tmp.Close(); cerr == nil {
 		cerr = err
 	}
+	// A write or a close of the temporary file that fails, for example on a
+	// full disk, is a failure of the destination that the person named.
+	var werr *fs.PathError
 	switch {
 	case cerr != nil && p.late.Load():
 		return fmt.Errorf("%s of the sandbox stopped after %s, and nothing more arrived for %v", shown(from), count.Of(int(n), "byte", "bytes"), lim.stall)
+	case errors.As(cerr, &werr) && werr.Path == tmpName:
+		return fmt.Errorf("writing %s: %v", to, werr.Err)
 	case cerr != nil:
 		return fmt.Errorf("copying %s of the sandbox: %s", shown(from), shown(cerr.Error()))
 	case n > lim.bytes:
@@ -530,6 +549,86 @@ func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim 
 		return fmt.Errorf("writing %s: %v", to, err)
 	}
 	return nil
+}
+
+// makeDir makes the directory of a destination that ends with a separator,
+// as mkdir -p does, with each directory above it that is not there. Before it
+// makes anything, it refuses a path where that directory is not the one that
+// the path names, or where nothing can be made:
+//
+//   - A path with .. in it. After a link, .. is the parent of the target of
+//     the link, and the directories would go there. Without a link, a/../b/
+//     would leave an empty a.
+//   - A path whose last entry that exists is a link to nothing, or is not a
+//     directory. mkdir -p answers "File exists" to both; the message says
+//     what the entry is.
+//
+// A link to a directory on the way is followed, as mkdir -p follows it. On
+// macOS /tmp and /var are such links, and a refusal of them would refuse
+// /tmp/out/.
+func makeDir(to string) error {
+	if st, err := os.Stat(to); err == nil && st.IsDir() {
+		return nil
+	}
+	if dotDot(to) {
+		return fmt.Errorf("boxfork cp makes no directory for %s, because the path holds ..: after a link, .. is the parent of the target of the link; make the directory first, or give a path without ..", to)
+	}
+	if why := inTheWay(to); why != nil {
+		return why
+	}
+	if err := os.MkdirAll(to, dirMode); err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("making the directory %s: %v", to, err)
+	}
+	return nil
+}
+
+// inTheWay says what keeps a directory of this machine from being there: the
+// last entry of the path that exists, where that entry is a link to nothing
+// or is not a directory. It is nil where that entry is a directory or a link
+// to one.
+func inTheWay(dir string) error {
+	at := strings.TrimRight(dir, string(filepath.Separator))
+	if at == "" {
+		return nil
+	}
+	for ; ; at = parentOf(at) {
+		if _, err := os.Lstat(at); err == nil {
+			st, err := os.Stat(at)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				target, _ := os.Readlink(at)
+				return fmt.Errorf("%s is a link to %s, which does not exist; make that directory first, or give another destination", at, target)
+			case err == nil && !st.IsDir():
+				return fmt.Errorf("%s is not a directory", at)
+			}
+			return nil
+		}
+		if parentOf(at) == at {
+			return nil
+		}
+	}
+}
+
+// parentOf is filepath.Dir without its Clean, so that the kernel reads the
+// directory as it reads the whole path.
+func parentOf(p string) string {
+	i := strings.LastIndex(p, string(filepath.Separator))
+	switch {
+	case i < 0:
+		return "."
+	case i == 0:
+		return string(filepath.Separator)
+	}
+	return p[:i]
+}
+
+// dotDot reports whether a path of this machine has .. as one of its names.
+func dotDot(p string) bool {
+	return slices.Contains(strings.Split(p, string(filepath.Separator)), "..")
 }
 
 // stop ends the copy. What was written stays where it is, and the message

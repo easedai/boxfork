@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -279,6 +282,153 @@ func TestCpOutToTheNameOfADirectoryNamesTheDirectory(t *testing.T) {
 	}
 	if st, err := os.Lstat(inTheWay); err != nil || !st.IsDir() {
 		t.Errorf("the directory in the way is now %v (%v)", st, err)
+	}
+}
+
+// A directory that cp must make for a destination with .. in it is refused
+// before anything is made. After a link, .. is the parent of the target of
+// the link: mkdir -p made the directory there, and the file went to the
+// path without the link and the .., with a message that the directory did
+// not exist. Without a link, a/../b/ left an empty a.
+func TestCpOutRefusesToMakeADirectoryForAPathWithDotDot(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "elsewhere", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "elsewhere", "deep"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	before := inside(t, home)
+	for _, to := range []string{
+		filepath.Join(home, "link") + "/../yy/",
+		filepath.Join(home, "x") + "/../y/",
+	} {
+		o := c.run("cp", id+":"+src, to)
+		if o.status != 1 || !strings.Contains(o.stderr, "boxfork cp makes no directory for "+to+", because the path holds ..") {
+			t.Errorf("cp to %s: %+v, want status 1 and the reason", to, o)
+		}
+		if now := inside(t, home); !reflect.DeepEqual(now, before) {
+			t.Errorf("cp to %s changed the directory from %v to %v", to, before, now)
+		}
+	}
+	// Without the separator nothing is made either, so the message does not
+	// advise the separator, which the copy then refuses.
+	to := filepath.Join(home, "x") + "/../nope/r.json"
+	o := c.run("cp", id+":"+src, to)
+	if o.status != 1 || !strings.Contains(o.stderr, "the directory "+filepath.Join(home, "x")+"/../nope does not exist; make it first") || strings.Contains(o.stderr, "give ") {
+		t.Errorf("cp to %s: %+v, want status 1 and the directory without advice of a separator", to, o)
+	}
+}
+
+// A directory that is there takes the file at the path that the kernel reads,
+// also where a .. follows a link. filepath.Join took the link and the .. away
+// together, and the file went to another directory of the same name, or the
+// message said that the directory did not exist.
+func TestCpOutWritesIntoTheDirectoryThatThePathNames(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	named := filepath.Join(home, "elsewhere", "yy")
+	for _, d := range []string{filepath.Join(home, "elsewhere", "deep"), named, filepath.Join(home, "yy")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(home, "elsewhere", "deep"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ to, at string }{
+		{filepath.Join(home, "link") + "/../yy/", filepath.Join(named, "r.json")},
+		{filepath.Join(home, "link") + "/../yy", filepath.Join(named, "r.json")},
+		{filepath.Join(home, "link") + "/../yy/other.json", filepath.Join(named, "other.json")},
+	} {
+		os.Remove(tc.at)
+		if o := c.run("cp", id+":"+src, tc.to); o.status != 0 {
+			t.Errorf("cp to %s: %+v", tc.to, o)
+			continue
+		}
+		if got, err := os.ReadFile(tc.at); err != nil || string(got) != `{"ok":true}` {
+			t.Errorf("cp to %s: %s holds %q (%v), want the file of the sandbox", tc.to, tc.at, got, err)
+		}
+		if other := inside(t, filepath.Join(home, "yy")); len(other) != 0 {
+			t.Errorf("cp to %s wrote %v in the other directory yy", tc.to, other)
+		}
+	}
+}
+
+// What is in the way of the directory of the destination is named for what
+// it is, and a destination with the separator at the end and one without it
+// say the same. A file is not a directory, as cp says; mkdir -p said "file
+// exists". A link to nothing is such a link: the message without the
+// separator advised the separator, and that then said "file exists".
+func TestCpOutNamesWhatIsInTheWayOfTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "r.json", `{"ok":true}`)
+	home := t.TempDir()
+	file := filepath.Join(home, "a-file")
+	if err := os.WriteFile(file, []byte(ownFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nowhere := filepath.Join(home, "nowhere")
+	dangling := filepath.Join(home, "dangling")
+	if err := os.Symlink(nowhere, dangling); err != nil {
+		t.Fatal(err)
+	}
+	before := inside(t, home)
+	for _, tc := range []struct{ to, want string }{
+		{file + "/", file + " is not a directory"},
+		{file + "/sub/", file + " is not a directory"},
+		{dangling + "/", dangling + " is a link to " + nowhere + ", which does not exist"},
+		{dangling + "/sub/", dangling + " is a link to " + nowhere + ", which does not exist"},
+		{filepath.Join(dangling, "r.json"), dangling + " is a link to " + nowhere + ", which does not exist"},
+	} {
+		o := c.run("cp", id+":"+src, tc.to)
+		if o.status != 1 || !strings.Contains(o.stderr, tc.want) {
+			t.Errorf("cp to %s: %+v, want status 1 and %q", tc.to, o, tc.want)
+		}
+		for _, not := range []string{"file exists", "give " + dangling + "/"} {
+			if strings.Contains(o.stderr, not) {
+				t.Errorf("cp to %s says %q: %q", tc.to, not, o.stderr)
+			}
+		}
+	}
+	if now := inside(t, home); !reflect.DeepEqual(now, before) {
+		t.Errorf("the refused copies changed the directory from %v to %v", before, now)
+	}
+}
+
+// A write of the copy that fails names the destination, and not the
+// temporary file beside it, which the person never named. A limit on the
+// size of a file makes each write past it fail with EFBIG, as a full disk
+// makes it fail with ENOSPC; the Go runtime ignores the SIGXFSZ that comes
+// with it.
+func TestCpOutNamesTheDestinationWhenAWriteFails(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "big.bin", strings.Repeat("x", 64<<10))
+	home := t.TempDir()
+	dst := filepath.Join(home, "big.bin")
+	// ulimit -f counts blocks of 512 bytes, or of 1024 in bash: one block is
+	// far below the 64 KiB of the file.
+	cmd := exec.Command("/bin/sh", "-c", `ulimit -f 1 && exec "$0" "$@"`, os.Args[0], "cp", id+":"+src, dst)
+	cmd.Env = c.env
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("cp with a limit on the size of a file ended with %v: %q", err, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "writing "+dst+": file too large") || strings.Contains(errOut.String(), ".boxfork-") {
+		t.Errorf("the message does not name the destination %s and only that: %q", dst, errOut.String())
+	}
+	if left := inside(t, home); len(left) != 0 {
+		t.Errorf("the failed copy left %v", left)
 	}
 }
 
