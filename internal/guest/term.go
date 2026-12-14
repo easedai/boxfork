@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -138,7 +139,7 @@ func runTerm(args []string, errOut io.Writer) int {
 		case <-done:
 		}
 	}()
-	err = waitProgram(cmd, func() { l.continueGroup(cmd.Process.Pid) }, l.leaderGone)
+	err = waitProgram(cmd, func(sig syscall.Signal) { l.continueGroup(cmd.Process.Pid, sig) }, l.leaderGone)
 	close(done)
 	code = exitCode(cmd.ProcessState, err)
 	takeForeground()
@@ -281,26 +282,153 @@ func (l *termLeader) leaderGone() {
 	}
 }
 
-// continueGroup continues the processes of the group of pid that a stop
-// signal of the terminal stopped. The program of a session leads a group
-// with no parent in the session outside it on Linux, and Linux drops such a
-// stop for it: no shell is there to continue the program.
-func (l *termLeader) continueGroup(pid int) {
+// continueGroup continues the processes of the group of pid that the stop
+// signal sig of the terminal stopped, and no other: a process that somebody
+// stopped before, with SIGSTOP for example, stays stopped. The program of a
+// session leads a group with no parent in the session outside it on Linux,
+// and Linux drops such a stop for it: no shell is there to continue the
+// program. gVisor does not drop it, and on Docker the helper is that parent.
+//
+// The record of what the stop stopped is the signal itself: a process that
+// was stopped already when sig came holds sig as pending, because a stopped
+// process takes no signal, and a process that sig stopped took it. A
+// process of the group that runs still and holds sig is about to stop, and
+// SIGCONT drops the pending stop. The helper passes no input on Docker, so
+// a record of the input cannot say this there.
+func (l *termLeader) continueGroup(pid int, sig syscall.Signal) {
 	t, _ := l.terminal()
-	procs, err := procTable(t.dir)
+	before := map[int]bool{}
+	done := map[int]bool{}
+	// A process that runs still and does not hold sig can be in the middle
+	// of its stop: it is read again for a short time.
+	for pass := 0; pass < stopPasses; pass++ {
+		if pass > 0 {
+			time.Sleep(stopPass)
+		}
+		procs, err := procTable(t.dir)
+		if err != nil {
+			return
+		}
+		pgrp := -1
+		for _, p := range procs {
+			if p.pid == pid {
+				pgrp = p.pgrp
+			}
+		}
+		left := false
+		for _, p := range onTerminal(procs, t) {
+			if p.pgrp != pgrp || done[p.pid] || before[p.pid] {
+				continue
+			}
+			st, err := readSigState(t.dir, p.pid)
+			if err != nil {
+				continue
+			}
+			switch stopOf(st, sig, pass == 0) {
+			case stoppedBefore:
+				before[p.pid] = true
+			case stoppedNow:
+				syscall.Kill(p.pid, syscall.SIGCONT)
+				done[p.pid] = true
+			case notYet:
+				left = true
+			}
+		}
+		if !left {
+			return
+		}
+	}
+}
+
+// stopPasses reads of the group, stopPass apart, look for a process that is
+// in the middle of its stop.
+const (
+	stopPasses = 4
+	stopPass   = 25 * time.Millisecond
+)
+
+// sigState is what /proc/<pid>/status says of the signals of a process.
+type sigState struct {
+	state            byte
+	pending, ignored uint64
+}
+
+// readSigState reads the state, the pending signals of the process and of
+// its first thread, and the ignored signals.
+func readSigState(dir string, pid int) (sigState, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(pid), "status"))
 	if err != nil {
-		return
+		return sigState{}, err
 	}
-	pgrp := -1
-	for _, p := range procs {
-		if p.pid == pid {
-			pgrp = p.pgrp
+	return parseSigState(string(raw))
+}
+
+func parseSigState(raw string) (sigState, error) {
+	var st sigState
+	seen := 0
+	for _, line := range strings.Split(raw, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch key {
+		case "State":
+			if value != "" {
+				st.state = value[0]
+				seen++
+			}
+		case "SigPnd", "ShdPnd", "SigIgn":
+			mask, err := strconv.ParseUint(value, 16, 64)
+			if err != nil {
+				return st, fmt.Errorf("%s of a status file: %w", key, err)
+			}
+			if key == "SigIgn" {
+				st.ignored = mask
+			} else {
+				st.pending |= mask
+			}
+			seen++
 		}
 	}
-	for _, p := range onTerminal(procs, t) {
-		if p.pgrp == pgrp {
-			syscall.Kill(p.pid, syscall.SIGCONT)
-		}
+	if seen != 4 {
+		return st, errors.New("a status file without State, SigPnd, ShdPnd and SigIgn")
+	}
+	return st, nil
+}
+
+// The verdicts of stopOf.
+const (
+	notStopped = iota
+	stoppedBefore
+	stoppedNow
+	notYet
+)
+
+// stopOf says what the stop signal sig of the terminal did to a process. On
+// the first read a stopped process that holds sig was stopped before it
+// came. A process that runs and holds sig is about to stop for it. A
+// process that runs without sig either took it in its own way or is in the
+// middle of its stop, which a later read shows.
+func stopOf(st sigState, sig syscall.Signal, first bool) int {
+	bit := uint64(1) << (uint(sig) - 1)
+	if st.ignored&bit != 0 {
+		return notStopped
+	}
+	pending := st.pending&bit != 0
+	stopped := st.state == 'T'
+	switch {
+	case stopped && pending && first:
+		return stoppedBefore
+	case stopped && pending:
+		// It stopped meanwhile, and sig is still pending: SIGCONT drops it.
+		return stoppedNow
+	case stopped:
+		return stoppedNow
+	case pending:
+		return stoppedNow
+	default:
+		return notYet
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -249,5 +250,48 @@ func TestAfterAHangUpTheForegroundOfTheEndGetsNothing(t *testing.T) {
 	}
 	if hup, _ := afterLeader(procs, tty50, false); !slices.Equal(hup, []int{70}) {
 		t.Fatalf("without a hangup SIGHUP went to %v, want the foreground, 70", hup)
+	}
+}
+
+// linuxTSTP is SIGTSTP of Linux, whose status files the helper reads.
+const linuxTSTP = syscall.Signal(20)
+
+// The pending stop signal is the record of a stop that came before: a
+// stopped process takes no signal, so the stop signal of the terminal waits
+// in it, and in no process that it stopped.
+func TestAStopOfTheTerminalContinuesOnlyWhatItStopped(t *testing.T) {
+	tstp := uint64(1) << (uint(linuxTSTP) - 1)
+	cases := []struct {
+		name  string
+		st    sigState
+		first bool
+		want  int
+	}{
+		{"stopped before, the stop waits in it", sigState{state: 'T', pending: tstp}, true, stoppedBefore},
+		{"stopped by the stop", sigState{state: 'T'}, true, stoppedNow},
+		{"about to stop", sigState{state: 'S', pending: tstp}, true, stoppedNow},
+		{"in the middle of its stop", sigState{state: 'R'}, true, notYet},
+		{"ignores the stop", sigState{state: 'S', ignored: tstp}, true, notStopped},
+		{"stopped later with the stop still pending", sigState{state: 'T', pending: tstp}, false, stoppedNow},
+	}
+	for _, c := range cases {
+		if got := stopOf(c.st, linuxTSTP, c.first); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTheSignalsOfAProcessReadTheStatusFile(t *testing.T) {
+	raw := "Name:\tsleep\nState:\tT (stopped)\nSigQ:\t0/31503\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000080000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000004\nSigCgt:\t0000000000000000\n"
+	st, err := parseSigState(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SIGTSTP is 20 and SIGQUIT 3 on Linux, whose status files these are.
+	if st.state != 'T' || st.pending != 1<<19 || st.ignored != 1<<2 {
+		t.Fatalf("read %c, pending %x, ignored %x", st.state, st.pending, st.ignored)
+	}
+	if _, err := parseSigState("Name:\tsleep\nState:\tS (sleeping)\n"); err == nil {
+		t.Fatal("a status file without the signals gave no error")
 	}
 }

@@ -22,11 +22,11 @@ const (
 // end without collecting the program, so that the number of the program and
 // of its group stay its own while gone runs, and only then collects it
 // with cmd.Wait. A stop of the program by a stop signal of the terminal
-// calls stopped.
+// calls stopped with that signal.
 //
 // Where the kernel refuses such a wait, it waits with cmd.Wait and calls
 // gone after it.
-func waitProgram(cmd *exec.Cmd, stopped, gone func()) error {
+func waitProgram(cmd *exec.Cmd, stopped func(syscall.Signal), gone func()) error {
 	pid := cmd.Process.Pid
 	for {
 		code, status, err := waitid(pid, wExited|wStopped|wNoWait)
@@ -47,9 +47,9 @@ func waitProgram(cmd *exec.Cmd, stopped, gone func()) error {
 			if err != nil || taken != cldStop {
 				continue
 			}
-			switch syscall.Signal(status) {
+			switch sig := syscall.Signal(status); sig {
 			case syscall.SIGTSTP, syscall.SIGTTIN, syscall.SIGTTOU:
-				stopped()
+				stopped(sig)
 			}
 		}
 	}

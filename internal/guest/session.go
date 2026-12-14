@@ -271,7 +271,7 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 		// The program leads the session of its terminal: the groups of that
 		// terminal get what they get when a leader ends, and a stop signal
 		// of the terminal does not stop it.
-		err = waitProgram(cmd, func() { prog.lead.continueGroup(prog.pid) }, prog.lead.leaderGone)
+		err = waitProgram(cmd, func(sig syscall.Signal) { prog.lead.continueGroup(prog.pid, sig) }, prog.lead.leaderGone)
 	} else {
 		err = cmd.Wait()
 	}

@@ -230,6 +230,45 @@ func TestTheLeaderOfATerminalContinuesAProgramThatAStopOfTheTerminalStopped(t *t
 	waitFor(t, log, "after", time.Second)
 }
 
+// Ctrl-Z continues only what it stopped: a process of the group of the
+// program that somebody stopped before with SIGSTOP stays stopped, and the
+// program runs to its end. The helper continued the whole group, and the
+// process that was stopped on purpose ran on.
+func TestCtrlZContinuesOnlyWhatItStopped(t *testing.T) {
+	dir := t.TempDir()
+	pidFile, log := filepath.Join(dir, "pid"), filepath.Join(dir, "log")
+	cmd, master := startTerm(t, nil, "sh", "-c", `sleep 6191 & echo $! >`+pidFile+`; sleep 2; echo DONE >`+log)
+	pid := pidIn(t, pidFile)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	syscall.Kill(pid, syscall.SIGSTOP)
+	for end := time.Now().Add(5 * time.Second); stateOf(pid) != 'T'; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("sleep 6191 did not stop for SIGSTOP")
+		}
+	}
+	master.Write([]byte{0x1a})
+	// While the program runs: at its end its group is orphaned with a
+	// stopped process in it, and gets SIGHUP and SIGCONT, as on Linux.
+	time.Sleep(500 * time.Millisecond)
+	if st := stateOf(pid); st != 'T' {
+		t.Fatalf("the process that SIGSTOP stopped is in state %q after Ctrl-Z, want T", st)
+	}
+	if code := exitOf(t, cmd, 10*time.Second); code != 0 {
+		t.Fatalf("the leader ended with %d, want 0", code)
+	}
+	waitFor(t, log, "DONE", time.Second)
+}
+
+// stateOf is the state of a process, as its stat file gives it.
+func stateOf(pid int) byte {
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	p, _ := parseStat(pid, raw)
+	return p.state
+}
+
 // On Kubernetes the helper holds the far end of the terminal. When its
 // engine goes away, a program in raw mode that ignores SIGHUP gets no byte
 // that the person did not type: the helper types nothing into such a
