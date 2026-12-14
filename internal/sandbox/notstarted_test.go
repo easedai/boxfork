@@ -25,17 +25,34 @@ import (
 // plain container. A reader of frames read "CI r" of them as a length.
 const engineWords = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\r\n"
 
+// notStartedSaid checks the error of a helper that the sandbox could not
+// start, where the engine does not say that the sandbox is at its limit of
+// processes: the words follow, and no limit and no flag is named, and no
+// size of a frame.
+func notStartedSaid(t *testing.T, what string, err error, words string) {
+	t.Helper()
+	var ns *NotStartedError
+	if !errors.As(err, &ns) {
+		t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
+	}
+	want := `the engine could not start a process in the sandbox, so nothing ran. The engine or the sandbox said: "` + words + `". The machine or the container that runs the daemon can be at a limit of its own`
+	if ns.Msg != want {
+		t.Fatalf("%s: %q\nwant %q", what, ns.Msg, want)
+	}
+}
+
 // limitSaid checks the error of a helper that a sandbox at its limit of
-// processes could not start: the limit is the sentence, the words follow
-// it, and no size of a frame is in it.
+// processes could not start: the engine says so, and the sentence names
+// the count and the limit.
 func limitSaid(t *testing.T, what string, err error, words string) {
 	t.Helper()
 	var ns *NotStartedError
 	if !errors.As(err, &ns) {
 		t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
 	}
-	if !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). End some of its processes") || !strings.HasSuffix(ns.Msg, `The engine or the sandbox said: "`+words+`"`) || strings.Contains(ns.Msg, "frame") {
-		t.Fatalf("%s: %q", what, ns.Msg)
+	want := `the sandbox could not start a process: it is at its limit of processes: it has 253, and its limit is 256. End some of its processes, or start the daemon with a higher --pids-limit. The engine or the sandbox said: "` + words + `"`
+	if ns.Msg != want {
+		t.Fatalf("%s: %q\nwant %q", what, ns.Msg, want)
 	}
 }
 
@@ -74,7 +91,7 @@ func TestAStreamThatEndsBeforeItsFirstFrameIsAHelperThatDidNotStart(t *testing.T
 		sb := mustCreate(t, e.m, CreateRequest{})
 		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
 		for what, call := range helperCalls(e, sb.ID) {
-			limitSaid(t, fmt.Sprintf("%s, kept %v", what, idle == 0), call(), "procReady not received")
+			notStartedSaid(t, fmt.Sprintf("%s, kept %v", what, idle == 0), call(), "procReady not received")
 		}
 		// A helper that answers is still read as one.
 		e.eng.ExecHook = nil
@@ -100,16 +117,17 @@ func TestTheErrorOfTheFirstReadIsCarried(t *testing.T) {
 		return fakeHelper(errReader{errors.New("fork: resource temporarily unavailable")})
 	}
 	for what, call := range helperCalls(e, sb.ID) {
-		limitSaid(t, what, call(), "fork: resource temporarily unavailable")
+		notStartedSaid(t, what, call(), "fork: resource temporarily unavailable")
 	}
 }
 
 // A helper that the engine started and that ended before its first frame,
 // saying why on its error output, is a helper that the sandbox could not
 // start: in the process isolation mode a sandbox at its limit of processes
-// gives the helper no thread, and its runtime ends with a trace.
+// gives the helper no thread, and its runtime ends with a trace. The first
+// line is what is said, and no answer holds the trace.
 func TestAHelperThatEndsBeforeItsFirstFrameSaysWhatItSaid(t *testing.T) {
-	const crash = "runtime: failed to create new OS thread (have 2 already; errno=11)\nruntime: may need to increase max user processes (ulimit -u)\nfatal error: newosproc\n\nruntime stack:\nruntime.throw(...)"
+	const crash = "runtime: failed to create new OS thread (have 2 already; errno=11)\nruntime: may need to increase max user processes (ulimit -u)\nfatal error: newosproc\n\nruntime stack:\nruntime.throw(...)\ngoroutine 1 [running]:"
 	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
 	sb := mustCreate(t, e.m, CreateRequest{})
 	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
@@ -118,18 +136,32 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysWhatItSaid(t *testing.T) {
 		return s
 	}
 	for what, call := range helperCalls(e, sb.ID) {
-		limitSaid(t, what, call(), "runtime: failed to create new OS thread (have 2 already; errno=11)")
+		err := call()
+		notStartedSaid(t, what, err, "runtime: failed to create new OS thread (have 2 already; errno=11)")
+		if strings.Contains(err.Error(), "goroutine") || strings.Contains(err.Error(), "fatal error") {
+			t.Errorf("%s: %q holds the trace of the runtime", what, err)
+		}
 	}
-	// Words about another cause name no limit.
-	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
-		s := fakeHelper(strings.NewReader(""))
-		s.Stderr = func() string { return "Error: crun: exec format error" }
-		return s
-	}
-	err := helperCalls(e, sb.ID)["a command"]()
-	var ns *NotStartedError
-	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the helper of boxfork, so nothing ran. The engine or the sandbox said: "crun: exec format error"` {
-		t.Fatalf("%v (%T)", err, err)
+}
+
+// The limit of processes is named as the cause only where the engine says
+// that the sandbox is at it. Words of the engine about processes or memory
+// name no limit for a sandbox with a few processes: the machine or the
+// container of the daemon can be at a limit of its own.
+func TestTheLimitIsNamedOnlyWhereTheEngineSaysTheSandboxIsAtIt(t *testing.T) {
+	for _, words := range []string{"OCI runtime exec failed: exec failed: out of memory", "fork/exec /.boxfork/guest: resource temporarily unavailable"} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
+		sb := mustCreate(t, e.m, CreateRequest{})
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(words)) }
+		said := runtimeWords(words)
+		e.eng.PidsOf = func(string) (int, int, error) { return 3, 256, nil }
+		for what, call := range helperCalls(e, sb.ID) {
+			notStartedSaid(t, what+", 3 of 256", call(), said)
+		}
+		e.eng.PidsOf = func(string) (int, int, error) { return 253, 256, nil }
+		for what, call := range helperCalls(e, sb.ID) {
+			limitSaid(t, what+", 253 of 256", call(), said)
+		}
 	}
 }
 
@@ -158,41 +190,80 @@ func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *tes
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
 	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords})
+	e.eng.PidsOf = func(string) (int, int, error) { return 253, 256, nil }
 	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
 	limitSaid(t, "a bridge", err, "procReady not received")
 }
 
 // A session is not refused for a fault of its program, and the daemon does
-// not look at what it writes: the program of a session of a sandbox of this
-// build starts through the start command of the helper, which says why a
-// program could not start. The program of a sandbox of an earlier build,
-// whose helper has no such command, starts as before.
-func TestASessionStartsThroughTheHelperOfASandboxOfThisBuild(t *testing.T) {
+// not look at what a program writes. On an engine that starts the program
+// of a session itself, the helper looks first: a fault that it finds is
+// the whole session, the sentence on the error output and the status of a
+// shell, and the engine starts nothing. With no fault, or where the look
+// cannot run, the engine starts the program as it would.
+func TestASessionLooksFirstOnAnEngineThatStartsTheProgramItself(t *testing.T) {
 	e := setup(t, 0, nil)
+	e.eng.DirectStart = true
 	sb := mustCreate(t, e.m, CreateRequest{})
-	var got []engine.ExecSpec
-	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
-		got = append(got, spec)
+	var started []engine.ExecSpec
+	e.eng.SetTTYHook(func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		started = append(started, spec)
 		return nil
+	})
+	read := func(sh *Shell) string {
+		var out []byte
+		buf := make([]byte, 512)
+		for {
+			n, _, err := sh.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				return string(out)
+			}
+		}
 	}
-	req := ShellRequest{Argv: []string{"make", "all"}, Cwd: "/work"}
-	for _, terminal := range []bool{false, true} {
-		req.Terminal = terminal
-		session(t, e.m, sb.ID, req)
+	missing := "no-such-program-of-boxfork"
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		req  ShellRequest
+		code int
+		says string
+	}{
+		{ShellRequest{Argv: []string{missing}}, 127, `boxfork: the program "` + missing + `" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path` + "\n"},
+		{ShellRequest{Argv: []string{missing}, Terminal: true}, 127, `boxfork: the program "` + missing + `" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path` + "\r\n"},
+		{ShellRequest{Argv: []string{"sh"}, Cwd: filepath.Join(dir, "none")}, 126, `boxfork: the directory "` + filepath.Join(dir, "none") + `" is not in the sandbox; make it first, or start in a directory that the sandbox has` + "\n"},
+		{ShellRequest{Argv: []string{dir}}, 126, `boxfork: "` + dir + `" is a directory and not a program` + "\n"},
+	} {
+		sh, err := e.m.Shell(context.Background(), sb.ID, tc.req)
+		if err != nil {
+			t.Fatalf("%+v: %v, want a session that opens", tc.req, err)
+		}
+		got := read(sh)
+		code, werr := sh.Wait(context.Background())
+		sh.Close()
+		if got != tc.says || code != tc.code || werr != nil {
+			t.Errorf("%+v: %q, status %d (%v)\nwant %q and %d", tc.req, got, code, werr, tc.says, tc.code)
+		}
 	}
-	want := []string{guest.Path, "start", "--cwd", "/work", "--", "make", "all"}
-	if len(got) != 2 || !slices.Equal(got[0].Start, want) || !slices.Equal(got[1].Start, want) || !slices.Equal(got[0].Argv, req.Argv) {
-		t.Fatalf("the sessions were started as %+v, want through %v", got, want)
+	if len(started) != 0 {
+		t.Fatalf("the engine started %+v for programs that cannot start", started)
 	}
-
-	// A sandbox that an earlier build started: its record has no helper.
-	e.m.mu.Lock()
-	e.m.boxes[sb.ID].Helper = ""
-	e.m.mu.Unlock()
-	got = nil
-	session(t, e.m, sb.ID, req)
-	if len(got) != 1 || got[0].Start != nil || got[0].WorkingDir != "/work" {
-		t.Fatalf("a session of a sandbox of an earlier build was started as %+v", got)
+	// A program that the look finds no fault with starts as it would.
+	session(t, e.m, sb.ID, ShellRequest{Argv: []string{"sh", "-c", "true"}, Cwd: dir})
+	if len(started) != 1 || started[0].WorkingDir != dir || !slices.Equal(started[0].Argv, []string{"sh", "-c", "true"}) {
+		t.Fatalf("the engine started %+v", started)
+	}
+	// Where the look cannot run, no fault is known: the helper did not
+	// start, or it is of an earlier build, which refuses the op.
+	for what, out := range map[string]string{
+		"a helper that did not start":  engineWords,
+		"a helper of an earlier build": `{"ok":false,"code":"invalid","message":"unknown op \"look\""}` + "\n",
+	} {
+		started = nil
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(out)) }
+		session(t, e.m, sb.ID, ShellRequest{Argv: []string{missing}})
+		if len(started) != 1 || started[0].Argv[0] != missing {
+			t.Errorf("%s: the engine started %+v, want the program", what, started)
+		}
 	}
 }
 
@@ -310,7 +381,7 @@ func errText(err error) string {
 // unclean says what keeps text from being clean: a control or a format
 // character, or more than a message needs.
 func unclean(text string) string {
-	if len(text) > maxFileMessage+200 {
+	if len(text) > maxHelperSentence+200 {
 		return fmt.Sprintf("%d bytes", len(text))
 	}
 	for _, r := range text {
@@ -370,7 +441,7 @@ func TestACommandThatCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
 			want string
 			code int
 		}{
-			{guest.RunSpec{Argv: []string{"no-such-program-here", "x"}}, `the program "no-such-program-here" is not in the sandbox: the image ubuntu:24.04 does not have it`, 127},
+			{guest.RunSpec{Argv: []string{"no-such-program-here", "x"}}, `the program "no-such-program-here" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path`, 127},
 			{guest.RunSpec{Argv: []string{"/no/such/program"}}, `the program "/no/such/program" is not in the sandbox`, 127},
 			{guest.RunSpec{Cmd: "ls", Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`, 126},
 			{guest.RunSpec{Argv: []string{"ls"}, Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`, 126},
@@ -390,10 +461,9 @@ func TestACommandThatCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
 }
 
 // A program that is there and cannot start is not called missing: the
-// message names the interpreter of a script, a directory that is a file,
-// a directory as the program, and a file that may not be executed, each
-// with 126. The hint of the limit of processes comes only with words about
-// processes.
+// message names the interpreter of a script (127, as a shell gives), a
+// directory that is a file, a directory as the program, and a file that
+// may not be executed (126). No limit of processes is named.
 func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "script")
@@ -410,18 +480,19 @@ func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
 		for _, tc := range []struct {
 			spec guest.RunSpec
 			want string
+			code int
 		}{
-			{guest.RunSpec{Argv: []string{script}}, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
-			{guest.RunSpec{Argv: []string{plain}}, "is in the sandbox, but it is not executable"},
-			{guest.RunSpec{Argv: []string{dir}}, `"` + dir + `" is a directory and not a program`},
-			{guest.RunSpec{Cmd: "ls", Cwd: plain}, `"` + plain + `" is a file and not a directory`},
+			{guest.RunSpec{Argv: []string{script}}, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`, 127},
+			{guest.RunSpec{Argv: []string{plain}}, "is in the sandbox, but it is not executable", 126},
+			{guest.RunSpec{Argv: []string{dir}}, `"` + dir + `" is a directory and not a program`, 126},
+			{guest.RunSpec{Cmd: "ls", Cwd: plain}, `"` + plain + `" is a file and not a directory`, 126},
 		} {
 			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(res.Error, tc.want) || res.ExitCode != 126 || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
-				t.Errorf("kept %v, %+v: %q (%d), want %q and 126", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want)
+			if !strings.Contains(res.Error, tc.want) || res.ExitCode != tc.code || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
+				t.Errorf("kept %v, %+v: %q (%d), want %q and %d", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want, tc.code)
 			}
 		}
 	}
@@ -452,7 +523,7 @@ func TestABridgeWithNoAnswerOfItsHelperIsAHelperThatDidNotStart(t *testing.T) {
 	sb := mustCreate(t, e.m, CreateRequest{})
 	for _, tc := range []struct{ out, stderr, want string }{
 		{"OCI runtime exec failed: /var/lib/docker/runtimes/runsc did not terminate successfully: exit status 128\r\n", "", `"/var/lib/docker/runtimes/runsc did not terminate successfully: exit status 128"`},
-		{"", "Error: crun: resource temporarily unavailable", "it is at its limit of processes"},
+		{"", "Error: crun: resource temporarily unavailable", `said: "crun: resource temporarily unavailable"`},
 	} {
 		var closed atomic.Bool
 		bridgeHook(e, func() *engine.ExecStream {
@@ -510,23 +581,31 @@ func TestAFirstAnswerThatIsNotJSONIsAHelperThatDidNotStart(t *testing.T) {
 }
 
 // A program that the kernel did not start for want of a process names the
-// limit of processes of the sandbox, on each connection.
-func TestACommandRefusedForWantOfAProcessNamesTheLimit(t *testing.T) {
+// limit of processes of the sandbox where the engine says that the sandbox
+// is at it, on each connection, and no limit where it is not.
+func TestACommandRefusedForWantOfAProcessNamesTheLimitOnlyAtIt(t *testing.T) {
 	var exit bytes.Buffer
-	p, _ := json.Marshal(guest.Exit{ExitCode: 126, Error: `the program "true" could not start: resource temporarily unavailable`})
+	p, _ := json.Marshal(guest.Exit{ExitCode: 126, Error: `the program "true" could not be executed. The kernel said: "resource temporarily unavailable"`})
 	guest.WriteFrame(&exit, guest.FrameExit, p)
 	for _, idle := range []time.Duration{0, -1} {
-		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
-		sb := mustCreate(t, e.m, CreateRequest{})
-		e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
-			if len(spec.Argv) > 1 && spec.Argv[1] == "serve" {
-				return keptSaying(exit.Bytes(), "")
+		for _, count := range []int{3, 253} {
+			e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+			e.eng.PidsOf = func(string) (int, int, error) { return count, 256, nil }
+			sb := mustCreate(t, e.m, CreateRequest{})
+			e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
+				if len(spec.Argv) > 1 && spec.Argv[1] == "serve" {
+					return keptSaying(exit.Bytes(), "")
+				}
+				return fakeHelper(bytes.NewReader(exit.Bytes()))
 			}
-			return fakeHelper(bytes.NewReader(exit.Bytes()))
-		}
-		res, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Argv: []string{"true"}}, nil, 1<<20)
-		if err != nil || res.ExitCode != 126 || !strings.HasPrefix(res.Error, `the program "true" could not start: resource temporarily unavailable. The sandbox is at its limit of processes (4096)`) {
-			t.Errorf("kept %v: %+v, %v", idle == 0, res, err)
+			res, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Argv: []string{"true"}}, nil, 1<<20)
+			want := `the program "true" could not be executed. The kernel said: "resource temporarily unavailable"`
+			if count == 253 {
+				want += ". The sandbox is at its limit of processes: it has 253, and its limit is 256. End some of its processes, or start the daemon with a higher --pids-limit"
+			}
+			if err != nil || res.ExitCode != 126 || res.Error != want {
+				t.Errorf("kept %v, %d processes: %+v, %v\nwant %q", idle == 0, count, res, err, want)
+			}
 		}
 	}
 }

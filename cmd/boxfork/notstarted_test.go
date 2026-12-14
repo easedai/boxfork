@@ -10,10 +10,11 @@ import (
 	"boxfork/internal/engine"
 )
 
-// helperSays is the stream of a session whose program the helper of the
-// sandbox could not start: its start command writes one sentence on the
-// error output and ends with the status of a shell (see guest.StartCommand).
-// The daemon passes both on as those of the program.
+// helperSays is the stream of a session whose program cannot start, as an
+// engine gives it: one sentence of boxfork on the error output, and the
+// status of a shell. The launcher of the process isolation mode and the
+// session command on Kubernetes give that; on Docker the daemon gives it
+// after the look of the helper.
 func helperSays(sentence string, code int, tty bool) *engine.ExecStream {
 	var mu sync.Mutex
 	said := false
@@ -67,7 +68,7 @@ func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 		want   string
 	}{
 		{[]string{"shell", "--no-tty", sb, "--", "not-installed-make"}, 127, sentence},
-		{[]string{"exec", sb, "no-such-program-of-boxfork", "arg"}, 127, `boxfork: the command could not be started: the program "no-such-program-of-boxfork" is not in the sandbox: the image ubuntu:24.04 does not have it`},
+		{[]string{"exec", sb, "no-such-program-of-boxfork", "arg"}, 127, `boxfork: the command could not be started: the program "no-such-program-of-boxfork" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path`},
 		{[]string{"exec", "--cwd", "/no/such/directory/of/boxfork", sb, "ls"}, 126, `boxfork: the command could not be started: the directory "/no/such/directory/of/boxfork" is not in the sandbox`},
 	} {
 		o := c.run(tc.args...)
@@ -87,7 +88,7 @@ func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 // and nothing says that the program never started.
 func TestARunWhoseProgramIsNotInTheSandboxEndsAsAnyFailingProgram(t *testing.T) {
 	c := newCLI(t)
-	const sentence = "boxfork: the program \"not-installed-prog\" is not in the sandbox: the image python:3.12 does not have it on the PATH\n"
+	const sentence = "boxfork: the program \"not-installed-prog\" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path\n"
 	c.d.Engine.SetTTYHook(func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
 		if len(spec.Argv) == 0 || !strings.HasPrefix(spec.Argv[0], "not-installed") {
 			return nil

@@ -94,14 +94,25 @@ func Look(name, search, dir string) Why {
 }
 
 // Status is the exit status that a shell gives a program that cannot
-// start for this reason: 127 for one that is not there, and 126 for one
-// that cannot be executed, also where its directory cannot be used and
-// where the look found no fault.
+// start for this reason: 127 for one that is not there or whose
+// interpreter is not there, and 126 for one that cannot be executed, also
+// where its directory cannot be used and where the look found no fault.
 func (w Why) Status() int {
-	if w.Missing == MissingProgram {
+	if w.Missing == MissingProgram || w.Reason == ReasonNoInterpreter {
 		return 127
 	}
 	return 126
+}
+
+// LookFirst is Look before a start, where nothing has failed yet: it says
+// only what keeps the start from working on each machine. A program for
+// another CPU is left out, because the machine can run it with an
+// emulator; the kernel then decides.
+func LookFirst(name, search, dir string) Why {
+	if w := Look(name, search, dir); w.Reason != ReasonOtherCPU {
+		return w
+	}
+	return Why{}
 }
 
 // Words say w for a person, of the program name in dir. The zero Why has
@@ -136,9 +147,12 @@ func (w Why) Words(name, dir string) string {
 // slash is a path, which no PATH has.
 func NotStarted(why Why, name, dir, install string, err error) (string, int) {
 	if why == (Why{}) {
-		msg := "the program " + strconv.Quote(name) + " could not start"
+		// The kernel refused for a cause that the look does not name. Its
+		// words can say "no such file or directory" for a file that is
+		// there, so they are given as its words and not as a fact.
+		msg := "the program " + strconv.Quote(name) + " could not be executed"
 		if err != nil {
-			msg += ": " + oneLine(kernelWords(err))
+			msg += ". The kernel said: " + strconv.Quote(oneLine(kernelWords(err)))
 		}
 		return msg, why.Status()
 	}

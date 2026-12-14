@@ -2396,7 +2396,7 @@ func TestTheLauncherSaysWhyItsTargetDidNotStartAsAShellDoes(t *testing.T) {
 		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: "/no/such/directory"}, 126, `boxfork: the directory "/no/such/directory" is not in the sandbox`},
 		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: filepath.Join(dir, "afile")}, 126, "is a file and not a directory"},
 		{engine.ExecSpec{Argv: []string{"./noexec.sh"}, WorkingDir: dir}, 126, "it is not executable"},
-		{engine.ExecSpec{Argv: []string{"./badshebang.sh"}, WorkingDir: dir}, 126, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
+		{engine.ExecSpec{Argv: []string{"./badshebang.sh"}, WorkingDir: dir}, 127, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
 		{engine.ExecSpec{Argv: []string{"./adir"}, WorkingDir: dir}, 126, `"./adir" is a directory and not a program`},
 	} {
 		for _, pipes := range []bool{true, false} {

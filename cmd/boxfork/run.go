@@ -321,13 +321,15 @@ func (s spec) inProcess() spec {
 // itself and ends with the status of a shell, and its sentence, where one is
 // missing:
 //
-//   - A path with a slash that does not start at /, such as ./run.sh. That
-//     is a program of the project, which is not copied yet.
+//   - A path, such as ./run.sh or /opt/tool/bin/tool. One with a slash that
+//     does not start at / is a program of the project, which is not copied
+//     yet. Of a path that is there and that the user may not execute,
+//     command -v says nothing, and the launcher names the true cause.
 //   - Any program of a run whose --env gives PATH. A value of --env goes
 //     into the request that starts the program and into no other.
 func findProgram(ctx context.Context, c *client.Client, id string, sp spec) error {
 	name := sp.argv[0]
-	if _, given := opt.pass.env["PATH"]; given || (strings.Contains(name, "/") && !path.IsAbs(name)) {
+	if _, given := opt.pass.env["PATH"]; given || strings.Contains(name, "/") {
 		return nil
 	}
 	res, err := c.Exec(ctx, id, client.ExecOptions{Argv: []string{"/bin/sh", "-c", `command -v -- "$1"`, "sh", name}})
@@ -350,9 +352,10 @@ func findProgram(ctx context.Context, c *client.Client, id string, sp spec) erro
 			install = fmt.Sprintf("install %s in the container that the daemon runs in, as root, for example with: %s", r.about, r.setup)
 		}
 	}
-	// The status that a shell gives a program that is not there, as for a
-	// program that a session could not start.
-	return saidStatus{fmt.Errorf("%s is not on the PATH of the sandbox. In the process isolation mode a sandbox runs the programs of the container that the daemon runs in, and boxfork run installs nothing there: %s. A sandbox gets the PATH of the daemon", shown(name), install), 127}
+	// The sentence of the launcher for the same fault, and the status that
+	// a shell gives a program that is not there; what to install is the
+	// run's own.
+	return saidStatus{fmt.Errorf("the program %s is not in the sandbox: no directory of the PATH of the sandbox holds it. In the process isolation mode a sandbox has the programs of the container that the daemon runs in, and boxfork run installs nothing there: %s. A sandbox gets the PATH of the daemon", shown(name), install), 127}
 }
 
 // runTimeout is the life that a run asks for when the person gave no

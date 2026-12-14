@@ -108,6 +108,20 @@ func runFS(arg string, in io.Reader, out io.Writer) int {
 	if err != nil {
 		return fsFail(out, err)
 	}
+	if spec.Op == "look" {
+		// Path is the name of a program, which the PATH resolves: it is
+		// not made absolute here. Nothing is started.
+		if spec.Path == "" {
+			return fsFail(out, invalid("look needs the name of a program"))
+		}
+		search := spec.Search
+		if search == "" {
+			search = os.Getenv("PATH")
+		}
+		why := LookFirst(spec.Path, search, spec.Dir)
+		writeHeader(out, FSHeader{OK: true, Why: &why})
+		return 0
+	}
 	if spec.Path == "" {
 		// A write has a body on stdin that the daemon is already sending.
 		if spec.Op == "write" {

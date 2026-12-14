@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -839,6 +840,29 @@ func (e *Engine) list() []*Box {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// Processes gives the count of the processes of a sandbox and its limit,
+// as the limit of the launcher counts them: each thread of each process
+// of the sandbox's user (RLIMIT_NPROC).
+func (e *Engine) Processes(_ context.Context, id string) (int, int, error) {
+	b, err := e.box(id)
+	if err != nil {
+		return 0, 0, err
+	}
+	ps, err := procsOf(b.UID)
+	if err != nil {
+		return 0, 0, err
+	}
+	n := 0
+	for _, p := range ps {
+		if tasks, err := os.ReadDir("/proc/" + strconv.Itoa(p.pid) + "/task"); err == nil {
+			n += len(tasks)
+		} else {
+			n++
+		}
+	}
+	return n, b.MaxProcs, nil
 }
 
 // box finds a sandbox by its identifier or by its name, as a container

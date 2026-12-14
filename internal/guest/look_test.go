@@ -47,3 +47,27 @@ func TestTheLookSaysWhichFaultKeepsAProgramFromStarting(t *testing.T) {
 		}
 	}
 }
+
+// The look before a start leaves out a program for another CPU, which the
+// machine can run with an emulator: the kernel decides. Each other fault
+// it finds as the look after a failure does.
+func TestTheLookBeforeAStartLeavesTheCPUToTheKernel(t *testing.T) {
+	dir := t.TempDir()
+	other := []byte("\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00")
+	if runtime.GOARCH == "arm64" {
+		other[18] = 0x3e
+	}
+	foreign := filepath.Join(dir, "foreign")
+	if err := os.WriteFile(foreign, other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := Look(foreign, "", ""); got.Reason != ReasonOtherCPU {
+		t.Fatalf("the look after a failure: %+v", got)
+	}
+	if got := LookFirst(foreign, "", ""); got != (Why{}) {
+		t.Errorf("the look before a start: %+v, want no fault", got)
+	}
+	if got := LookFirst("no-such-program-of-boxfork", os.Getenv("PATH"), ""); got != (Why{Missing: MissingProgram}) {
+		t.Errorf("a program that is not there: %+v", got)
+	}
+}

@@ -181,7 +181,7 @@ AGENT
 	echo "== process 2. an agent that the container does not have"
 	bx run --dir "$T/project" claude </dev/null >"$T/out2" 2>"$T/err2"
 	same "the run ends with status 127, as a shell gives a program that is not there" "$?" "127"
-	has "the message names the program" "$(cat "$T/err2")" '"claude" is not on the PATH of the sandbox'
+	has "the message names the program" "$(cat "$T/err2")" 'the program "claude" is not in the sandbox: no directory of the PATH of the sandbox holds it'
 	has "and what to install in the container, as root" "$(cat "$T/err2")" "npm install -g @anthropic-ai/claude-code"
 	same "the run said one time that the sandbox shares the kernel" "$(said "$T/err2")" "1"
 	same "no sandbox is left" "$(boxes)" "0"

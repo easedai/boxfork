@@ -56,19 +56,19 @@ import (
 // ends every process of a sandbox in one step, and the ipcrm command, which
 // removes the System V IPC objects of a sandbox's user as that user.
 //
-// 10 says why a program did not start where it starts the program (Look):
-// the field why of Exit, the sentence and the status of a shell that the
-// session command and the launcher of the process isolation mode give,
-// and the start command (StartCommand), through which a daemon on Docker
-// starts the program of a terminal session. A daemon on Docker starts the
-// program of a session in a sandbox of an earlier build as before, without
-// the helper, so the words of the engine say why it did not start.
+// 10 says why a program did not start (Look): the field why of Exit, and
+// the sentence and the status of a shell that the session command and the
+// launcher of the process isolation mode give. It also has the op "look"
+// of fs, which a daemon asks before it has an engine start the program of
+// a terminal session itself, as Docker does. A helper of an earlier build
+// refuses the op as invalid, and the daemon then starts the program as
+// before.
 const Version = "10"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT|KILL | ipcrm | confine -- <command> [argument...] | start [--cwd <directory>] -- <program> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT|KILL | ipcrm | confine -- <command> [argument...] | version")
 		return 2
 	}
 	loadStartRule()
@@ -77,8 +77,6 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runInit()
 	case "confine":
 		return runConfine(args[1:], errOut)
-	case StartCommand:
-		return runStart(args[1:], errOut)
 	case "run":
 		return runCmd(in, out)
 	case "serve":

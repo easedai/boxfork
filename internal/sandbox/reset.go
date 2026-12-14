@@ -181,9 +181,9 @@ func (m *Manager) moveInto(ctx context.Context, rec *record, snap *snapRecord, l
 		return Sandbox{}, ErrNotFound
 	}
 	was := rec.Sandbox
-	wasContainer, wasDisk, wasLayers, wasHelper := rec.ContainerID, rec.Disk, rec.Layers, rec.Helper
+	wasContainer, wasDisk, wasLayers := rec.ContainerID, rec.Disk, rec.Layers
 	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
-	rec.Layers, rec.UnsavedPaths, rec.Helper = l.layers, l.unsaved, l.helper
+	rec.Layers, rec.UnsavedPaths = l.layers, l.unsaved
 	rec.Image, rec.Snapshot, rec.Disk = snap.Image, snap.ID, ""
 	rec.State = StateRunning
 	rec.lastUsed = m.cfg.Now()
@@ -195,7 +195,7 @@ func (m *Manager) moveInto(ctx context.Context, rec *record, snap *snapRecord, l
 	}
 	if err := m.save(); err != nil {
 		rec.Sandbox = was
-		rec.ContainerID, rec.Disk, rec.Layers, rec.Helper = wasContainer, wasDisk, wasLayers, wasHelper
+		rec.ContainerID, rec.Disk, rec.Layers = wasContainer, wasDisk, wasLayers
 		delete(m.orphans, wasContainer)
 		m.mu.Unlock()
 		if suspended {

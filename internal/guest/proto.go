@@ -281,6 +281,11 @@ type FSSpec struct {
 	// outside it: the answer is then an error. A helper of an earlier build
 	// does not know the field, and follows each link as it did.
 	Within string `json:"within,omitempty"`
+	// Dir and Search are the directory and the PATH of the op "look",
+	// whose Path is the name of a program: see LookFirst. A helper of an
+	// earlier build does not know the op, and refuses it as invalid.
+	Dir    string `json:"dir,omitempty"`
+	Search string `json:"search,omitempty"`
 }
 
 // FSHeader is the first line the helper prints for an fs operation. For a
@@ -294,6 +299,9 @@ type FSHeader struct {
 	Mode    uint32  `json:"mode,omitempty"`
 	Entry   *Entry  `json:"entry,omitempty"`
 	Entries []Entry `json:"entries,omitempty"`
+	// Why is the answer of the op "look": the zero Why where the look
+	// found no fault.
+	Why *Why `json:"why,omitempty"`
 }
 
 // Entry describes a file or directory.

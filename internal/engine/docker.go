@@ -787,15 +787,9 @@ func (c *chunks) next(p []byte) (int, bool, error) {
 // before the process starts, so that the first thing the process draws
 // already fits the terminal.
 func (d *Docker) execCreate(ctx context.Context, id string, spec ExecSpec, size []uint16) (string, error) {
-	cmd, dir := spec.Argv, spec.WorkingDir
-	if len(spec.Start) > 0 {
-		// The helper enters the directory and starts the program: see
-		// ExecSpec.Start.
-		cmd, dir = spec.Start, ""
-	}
 	body := map[string]any{
 		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": size != nil,
-		"Cmd": cmd, "Env": spec.Env, "User": spec.User, "WorkingDir": dir,
+		"Cmd": spec.Argv, "Env": spec.Env, "User": spec.User, "WorkingDir": spec.WorkingDir,
 	}
 	if size != nil {
 		body["ConsoleSize"] = size
@@ -873,6 +867,32 @@ func (d *Docker) resizeSoon(ctx context.Context, execID string, cols, rows uint1
 func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint16) error {
 	q := url.Values{"h": {strconv.Itoa(int(rows))}, "w": {strconv.Itoa(int(cols))}}
 	return d.call(ctx, "POST", "/exec/"+execID+"/resize", q, nil, nil)
+}
+
+// StartsDirectly says that the engine starts the program of a session
+// itself: see DirectStart.
+func (d *Docker) StartsDirectly() bool { return true }
+
+// Processes gives the count of processes of a container and its limit, as
+// the engine's statistics of the container give them. The engine counts
+// each thread, as the kernel does for the limit.
+func (d *Docker) Processes(ctx context.Context, id string) (int, int, error) {
+	var raw struct {
+		PidsStats struct {
+			Current uint64 `json:"current"`
+			Limit   uint64 `json:"limit"`
+		} `json:"pids_stats"`
+	}
+	q := url.Values{"stream": {"false"}, "one-shot": {"true"}}
+	if err := d.call(ctx, "GET", "/containers/"+id+"/stats", q, nil, &raw); err != nil {
+		return 0, 0, err
+	}
+	// A container with no limit has the largest number as its limit.
+	limit := raw.PidsStats.Limit
+	if limit > 1<<31 {
+		limit = 0
+	}
+	return int(min(raw.PidsStats.Current, 1<<31)), int(limit), nil
 }
 
 // execState reports whether an exec's process still runs, and its exit code

@@ -93,6 +93,13 @@ type Fake struct {
 	HangUpAnswer func(id, mark string) string
 	// hangUps are the hangups the daemon sent, oldest first.
 	hangUps []HangUpCall
+	// DirectStart makes the engine start the program of a session itself,
+	// as Docker does: see engine.DirectStart.
+	DirectStart bool
+	// PidsOf, when set, gives the count of processes of a container and
+	// its limit: see engine.ProcessCount.
+	PidsOf func(id string) (current, limit int, err error)
+
 	// TTYHook, when it returns a stream, stands in for the one process of a
 	// session: the terminal of a shell session, or the helper of a port
 	// bridge. Unset, or when it returns nothing, the engine starts the
@@ -201,6 +208,24 @@ func (f *Fake) SetFail(op string, err error) {
 	} else {
 		f.Fail[op] = err
 	}
+}
+
+// StartsDirectly is DirectStart.
+func (f *Fake) StartsDirectly() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.DirectStart
+}
+
+// Processes asks PidsOf; without it the engine knows no count.
+func (f *Fake) Processes(_ context.Context, id string) (int, int, error) {
+	f.mu.Lock()
+	pids := f.PidsOf
+	f.mu.Unlock()
+	if pids == nil {
+		return 0, 0, fmt.Errorf("the test engine counts no processes of %s", id)
+	}
+	return pids(id)
 }
 
 // SetTTYHook sets TTYHook under the lock of the engine, for a test that

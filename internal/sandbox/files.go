@@ -104,7 +104,7 @@ func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) 
 		return guest.FSHeader{}, err
 	}
 	if !h.OK {
-		return h, &FSError{Code: h.Code, Message: fileMessage(h.Message)}
+		return h, &FSError{Code: h.Code, Message: helperSentence(h.Message)}
 	}
 	if h.Size < 0 {
 		return guest.FSHeader{}, errors.New("bad answer from the sandbox helper: negative size")

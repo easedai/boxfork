@@ -131,15 +131,6 @@ type ExecSpec struct {
 	Env        []string
 	User       string
 	WorkingDir string
-	// Start is the command line of the sandbox's helper that enters
-	// WorkingDir and starts Argv there (guest.StartArgv), for the program
-	// of a terminal session. An engine that starts that program itself, as
-	// Docker does, runs Start in its place: the helper then says why a
-	// program could not start, as a shell does, where the engine would
-	// give the words of its runtime. An engine whose sessions start their
-	// program through a helper or a launcher of their own does not use it.
-	// Empty for a sandbox whose helper does not have the command.
-	Start []string
 }
 
 // Container is a container's current state.
@@ -375,6 +366,22 @@ var ErrHelperTooOld = errors.New("the helper of this sandbox is of an earlier bu
 type Said struct{ Text string }
 
 func (s Said) Error() string { return s.Text }
+
+// DirectStart is an engine that starts the program of a terminal session
+// itself, with no helper of the sandbox in between, as Docker does. The
+// daemon asks the helper of the sandbox to look first (the op "look" of the
+// helper), so that a program that cannot start gets the sentence and the
+// status of a shell and not the words of the runtime.
+type DirectStart interface {
+	StartsDirectly() bool
+}
+
+// ProcessCount is an engine that can say how many processes a sandbox has,
+// as its limit of processes counts them, and that limit. A limit of 0 is
+// none that the engine knows.
+type ProcessCount interface {
+	Processes(ctx context.Context, id string) (current, limit int, err error)
+}
 
 // NotStarted reports a process that the engine could not start in a
 // container: its own answer to the start was an error, so nothing of the

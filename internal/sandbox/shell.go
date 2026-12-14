@@ -181,13 +181,26 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 		env = append(env, k+"="+v)
 	}
 
-	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
-		spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
-		if m.helperStarts(id, containerID) {
-			// The helper says why the program could not start: see
-			// engine.ExecSpec.Start.
-			spec.Start = guest.StartArgv(req.Cwd, argv)
+	// An engine that starts the program itself gives the words of its
+	// runtime for a program that cannot start. So the helper looks first,
+	// and a fault that it finds is the whole session: the sentence on the
+	// error output, and the status of a shell. Where the look cannot run,
+	// no fault is known, and the engine starts the program as it would.
+	if direct, ok := m.cfg.Engine.(engine.DirectStart); ok && direct.StartsDirectly() {
+		if why, ok := m.lookFirst(ctx, id, argv[0], req.Cwd, req.Env); ok && why != (guest.Why{}) {
+			msg := "boxfork: " + m.whyWords(id, why, argv[0], req.Cwd) + "\n"
+			sh, err := m.openSession(ctx, id, mark, func(context.Context, string) (*engine.ExecStream, error) {
+				return saidStream(msg, why.Status(), req.Terminal), nil
+			})
+			if err != nil {
+				return nil, m.helperErr(id, err)
+			}
+			m.cfg.Log.Info("a session ended at its start: its program cannot start", "id", id, "program", argv[0], "status", why.Status())
+			return sh, nil
 		}
+	}
+	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
+	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
 		if req.Terminal {
 			return m.cfg.Engine.ExecTTY(ctx, containerID, spec, cols, rows)
 		}
@@ -198,15 +211,6 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	}
 	m.cfg.Log.Info("a session was opened in a sandbox", "id", id, "terminal", req.Terminal, "cols", cols, "rows", rows)
 	return sh, nil
-}
-
-// helperStarts reports whether the helper in the container of a sandbox
-// has the start command: see record.Helper.
-func (m *Manager) helperStarts(id, containerID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec, ok := m.boxes[id]
-	return ok && rec.ContainerID == containerID && startsThroughHelper(rec.Helper)
 }
 
 // sessionsOpen says whether the daemon opens a session at all. The caller
