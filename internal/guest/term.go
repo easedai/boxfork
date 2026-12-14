@@ -397,7 +397,7 @@ func (l *termLeader) continueGroup(pid int, sig syscall.Signal) {
 			if err != nil {
 				continue
 			}
-			switch stopOf(st, sig, pass == 0) {
+			switch stopOf(st, sig, pass == 0, p.pid == pid) {
 			case stoppedBefore:
 				before[p.pid] = true
 			case stoppedNow:
@@ -483,7 +483,11 @@ const (
 // came. A process that runs and holds sig is about to stop for it. A
 // process that runs without sig either took it in its own way or is in the
 // middle of its stop, which a later read shows.
-func stopOf(st sigState, sig syscall.Signal, first bool) int {
+//
+// reported is the process whose stop waitid gave for sig: that stop came
+// from the terminal, and sig can be pending on it again, as after two
+// Ctrl-Z in one moment.
+func stopOf(st sigState, sig syscall.Signal, first, reported bool) int {
 	bit := uint64(1) << (uint(sig) - 1)
 	if st.ignored&bit != 0 {
 		return notStopped
@@ -491,6 +495,8 @@ func stopOf(st sigState, sig syscall.Signal, first bool) int {
 	pending := st.pending&bit != 0
 	stopped := st.state == 'T'
 	switch {
+	case reported && stopped:
+		return stoppedNow
 	case stopped && pending && first:
 		return stoppedBefore
 	case stopped && pending:

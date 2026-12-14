@@ -275,7 +275,7 @@ func TestAStopOfTheTerminalContinuesOnlyWhatItStopped(t *testing.T) {
 		{"stopped later with the stop still pending", sigState{state: 'T', pending: tstp}, false, stoppedNow},
 	}
 	for _, c := range cases {
-		if got := stopOf(c.st, linuxTSTP, c.first); got != c.want {
+		if got := stopOf(c.st, linuxTSTP, c.first, false); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
@@ -339,5 +339,15 @@ func TestTheStartTimeOfAProcessReadsTheStatFile(t *testing.T) {
 	p, ok := parseStat(1, []byte("1 (x) S 0 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 12345 100"))
 	if !ok || p.start != 12345 {
 		t.Fatalf("read %+v, %v; want the start time 12345", p, ok)
+	}
+}
+
+// The program whose stop waitid gave is continued, also when the stop
+// signal waits on it again: a second Ctrl-Z in one moment is not a stop
+// from before. The helper left the program stopped for good.
+func TestASecondCtrlZDoesNotLeaveTheProgramStopped(t *testing.T) {
+	tstp := uint64(1) << (uint(linuxTSTP) - 1)
+	if got := stopOf(sigState{state: 'T', pending: tstp}, linuxTSTP, true, true); got != stoppedNow {
+		t.Fatalf("the program with a second stop pending: %d, want %d, continued", got, stoppedNow)
 	}
 }
