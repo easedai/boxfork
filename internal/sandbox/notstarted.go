@@ -39,19 +39,24 @@ type NotStartedError struct {
 func (e *NotStartedError) Error() string { return e.Msg }
 
 // maxSandboxWords is the most characters of words of the sandbox's side
-// that a message carries.
-const maxSandboxWords = 200
+// that a message carries. A message of the helper about a file names the
+// path that the client asked about, which can be as long as a path is
+// (PATH_MAX of Linux), so it keeps more.
+const (
+	maxSandboxWords = 200
+	maxFileMessage  = 4096
+)
 
-// fromSandbox makes words that came from the side of the sandbox fit for a
+// cleaned makes words that came from the side of the sandbox fit for a
 // message: words of the helper, which something in the sandbox can
 // replace, and words of the engine, which can hold those of the sandbox.
 // It takes out each control and format character (C0, C1, the marks of
 // direction, the characters of zero width), makes each run of space one
-// space, and cuts the words to 200 characters, with "..." at the cut. Each
-// path that puts such words into an error, an event of a stream, an answer
-// of the API or a text of a tool goes through it: TestWordsOfTheSandboxAreClean
-// holds each one.
-func fromSandbox(s string) string {
+// space, and cuts the words to most characters, with "..." at the cut.
+// Each path that puts such words into an error, an event of a stream, an
+// answer of the API or a text of a tool goes through it, by fromSandbox or
+// fileMessage: TestWordsOfTheSandboxAreClean holds each one.
+func cleaned(s string, most int) string {
 	var b strings.Builder
 	n, space := 0, false
 	for _, r := range s {
@@ -67,7 +72,7 @@ func fromSandbox(s string) string {
 			space = false
 			n++
 		}
-		if n >= maxSandboxWords {
+		if n >= most {
 			b.WriteString("...")
 			break
 		}
@@ -76,6 +81,13 @@ func fromSandbox(s string) string {
 	}
 	return b.String()
 }
+
+// fromSandbox is cleaned for the words of a helper or an engine that
+// failed: at most 200 characters.
+func fromSandbox(s string) string { return cleaned(s, maxSandboxWords) }
+
+// fileMessage is cleaned for the message of the helper about a file.
+func fileMessage(s string) string { return cleaned(s, maxFileMessage) }
 
 // quoted is fromSandbox in quotation marks, which show where the words of
 // the sandbox start and end.

@@ -310,7 +310,7 @@ func errText(err error) string {
 // unclean says what keeps text from being clean: a control or a format
 // character, or more than a message needs.
 func unclean(text string) string {
-	if len(text) > 1000 {
+	if len(text) > maxFileMessage+200 {
 		return fmt.Sprintf("%d bytes", len(text))
 	}
 	for _, r := range text {
@@ -423,6 +423,61 @@ func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
 			if !strings.Contains(res.Error, tc.want) || res.ExitCode != 126 || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
 				t.Errorf("kept %v, %+v: %q (%d), want %q and 126", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want)
 			}
+		}
+	}
+}
+
+// A message of the helper about a file keeps the path it names, which can
+// be longer than the words of a failure: in the process isolation mode it
+// names the folder of the sandbox.
+func TestAMessageAboutAFileKeepsItsPath(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	msg := "/tmp/local.txt is outside the paths this sandbox may write: it writes only in its own folder, /" + strings.Repeat("d", 300) + "/e81c14987b168ebc6d5410173b13ac0d"
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		return fakeHelper(strings.NewReader(`{"ok":false,"code":"permission_denied","message":` + string(mustJSON(msg)) + "}\n"))
+	}
+	_, err := e.m.Stat(context.Background(), sb.ID, "/tmp/local.txt")
+	var fe *FSError
+	if !errors.As(err, &fe) || fe.Message != msg {
+		t.Fatalf("%v (%T), want the whole message", err, err)
+	}
+}
+
+// A port bridge whose first line is not an answer of the helper, and one
+// whose helper ended with no answer, is a helper that the sandbox could not
+// start, with what was said in its place.
+func TestABridgeWithNoAnswerOfItsHelperIsAHelperThatDidNotStart(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	for _, tc := range []struct{ out, stderr, want string }{
+		{"OCI runtime exec failed: /var/lib/docker/runtimes/runsc did not terminate successfully: exit status 128\r\n", "", `"/var/lib/docker/runtimes/runsc did not terminate successfully: exit status 128"`},
+		{"", "Error: crun: resource temporarily unavailable", "it is at its limit of processes"},
+	} {
+		var closed atomic.Bool
+		bridgeHook(e, func() *engine.ExecStream {
+			// What the engine or the helper wrote, on the output and on
+			// the error output, and then the end.
+			said := []struct {
+				b      string
+				stderr bool
+			}{{tc.out, false}, {tc.stderr, true}}
+			return hostileStream(func(p []byte) (int, bool, error) {
+				for len(said) > 0 && said[0].b == "" {
+					said = said[1:]
+				}
+				if len(said) == 0 {
+					return 0, false, io.EOF
+				}
+				next := said[0]
+				said = said[1:]
+				return copy(p, next.b), next.stderr, nil
+			}, &closed)
+		})
+		_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
+		var ns *NotStartedError
+		if !errors.As(err, &ns) || !strings.Contains(ns.Msg, tc.want) {
+			t.Errorf("%q, %q: %v (%T), want a NotStartedError with %q", tc.out, tc.stderr, err, err, tc.want)
 		}
 	}
 }

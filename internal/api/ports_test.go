@@ -395,7 +395,8 @@ func TestAPortBridgeInASandboxWithAnOlderHelperSaysToMakeItAgain(t *testing.T) {
 // A helper that answers nothing and does not say that the command is
 // unknown could not run: a sandbox at its limit of processes, a helper file
 // that is gone, an exec the engine could not start. Such a sandbox is not
-// one to make again, so the caller is told what the sandbox said.
+// one to make again, so the caller is told what the sandbox said, with the
+// code of a helper that the sandbox could not start.
 func TestAPortBridgeWhoseHelperCouldNotRunSaysWhatHappened(t *testing.T) {
 	const why = "fork/exec /.boxfork/guest: resource temporarily unavailable"
 	c := newServer(t, nil)
@@ -420,7 +421,7 @@ func TestAPortBridgeWhoseHelperCouldNotRunSaysWhatHappened(t *testing.T) {
 		}
 	}
 	status, body := c.askPort(sb.ID, "8000", nil)
-	if status != http.StatusInternalServerError || errCode(t, body) == "helper_too_old" {
+	if status != http.StatusConflict || errCode(t, body) != "not_started" {
 		t.Fatalf("a helper that could not run: status %d (%s)", status, body)
 	}
 	if !strings.Contains(string(body), "resource temporarily unavailable") {

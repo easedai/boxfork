@@ -225,7 +225,7 @@ same "and its error output" "$(cat "$T/err")" "Error: crun: x"
 bx run --rm --no-copy --image ubuntu:24.04 -- no-such-program-of-boxfork >/dev/null 2>"$T/err"
 same "a run whose program is not there ends with 127, as any program that fails" "$?" 127
 has "and gives the sentence of the helper" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
-lacks "and says nothing of a program that never started" "$(cat "$T/err")" "never started"
+lacks "and says nothing of a program that never started" "never started" cat "$T/err"
 
 echo "== 7. volumes (CLI)"
 bx mkvolume journeyvol >/dev/null

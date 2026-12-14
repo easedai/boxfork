@@ -197,11 +197,11 @@ func (b *Bridge) says(line string, rerr error) error {
 		// No answer line at all. A helper that knows the command answers
 		// one, OK or ERR; a helper of a build before the bridge does not
 		// know the command, writes that to its error output and answers
-		// nothing. Anything else that answers nothing is a helper that
-		// could not run: a sandbox at its limit of processes, a helper file
-		// that is gone, an engine that could not start the exec. Such a
-		// sandbox is not one to make again, so its own failure is what the
-		// caller is told.
+		// nothing. Anything else that answers nothing is a helper that the
+		// sandbox could not start: a sandbox at its limit of processes, a
+		// helper file that is gone, an engine that could not start the
+		// exec. Such a sandbox is not one to make again, so its own failure
+		// is what the caller is told.
 		if why := b.Ended(rerr); why != nil {
 			return why
 		}
@@ -210,18 +210,15 @@ func (b *Bridge) says(line string, rerr error) error {
 			return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
 				"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
 		}
-		detail := ""
-		if said != "" {
-			detail = fmt.Sprintf("; its helper wrote %q", said)
+		words := firstLine(said)
+		if words == "" && rerr != nil && !errors.Is(rerr, io.EOF) {
+			words = rerr.Error()
 		}
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			// The read of the answer is what went wrong, and it says what:
-			// an answer longer than the bound of it, among others.
-			return fmt.Errorf("the sandbox did not say whether port %d is open: %w%s", b.port, rerr, detail)
-		}
-		return fmt.Errorf("the sandbox did not say whether port %d is open: its helper answered nothing%s", b.port, detail)
+		return b.sh.m.helperNotStarted(b.sh.id, words)
 	default:
-		return fmt.Errorf("the sandbox answered %q, which is neither %s nor %s", line, guest.BridgeOK, guest.BridgeErr)
+		// The first line is not an answer of the helper: an engine that
+		// could not start it wrote its own words there.
+		return b.sh.m.helperNotStarted(b.sh.id, line)
 	}
 }
 
