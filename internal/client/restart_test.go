@@ -77,6 +77,12 @@ func TestAClientWaitsForARestartOfTheDaemonOnlyWithARequestThatChangesNothing(t 
 	}
 
 	r.stop()
+	// The stop closes the kept connection of the list above, and the
+	// client finds that out on its own time: a create that takes that
+	// connection first gets its end, not a refusal. This test is about a
+	// new connection to a stopped daemon, so the client lets the old one
+	// go now.
+	c.HTTP.CloseIdleConnections()
 	begin := time.Now()
 	_, err = c.Create(ctx, client.CreateOptions{})
 	if err == nil || !strings.Contains(err.Error(), "it restarts") || !strings.Contains(err.Error(), "nothing was done") || time.Since(begin) > time.Second {
