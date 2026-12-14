@@ -80,6 +80,11 @@ func refused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
 // that it can be sent again.
 func repeatable(method string) bool { return method == http.MethodGet || method == http.MethodHead }
 
+// onceKey marks the context of a request that goes once, also in a restart
+// of the daemon: its caller has an answer of its own to give in the
+// meantime.
+type onceKey struct{}
+
 // unreachable says that no daemon answered at the client's address. tried
 // is how long the client sent the request again, as it does in a restart of
 // the daemon.
@@ -314,7 +319,7 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	// A restart of the daemon is refused connections, and 503
 	// daemon_stopping for a request that the stop of the old daemon ended.
 	// Only a request that changes nothing goes again, and it has no body.
-	again := repeatable(method) && c.answered != nil && c.answered.Load()
+	again := repeatable(method) && ctx.Value(onceKey{}) == nil && c.answered != nil && c.answered.Load()
 	start := time.Now()
 	for pause := 100 * time.Millisecond; ; pause = min(2*pause, time.Second) {
 		res, wrote, err := c.send(ctx, method, u, body, contentType, header)
@@ -873,12 +878,15 @@ func (c *Client) Remove(ctx context.Context, id, path string) error {
 	return c.call(ctx, "DELETE", sb(id)+"/files", url.Values{"path": {path}}, nil, nil)
 }
 
-// Tools lists the tools as the daemon defines them.
+// Tools lists the tools as the daemon defines them. It asks once, also in a
+// restart of the daemon: the MCP server asks for the list that an agent
+// waits for before it does anything, and has the list of this build to
+// give in the meantime.
 func (c *Client) Tools(ctx context.Context) ([]tools.Tool, error) {
 	var out struct {
 		Tools []tools.Tool `json:"tools"`
 	}
-	return out.Tools, c.call(ctx, "GET", "/v1/tools", nil, nil, &out)
+	return out.Tools, c.call(context.WithValue(ctx, onceKey{}, true), "GET", "/v1/tools", nil, nil, &out)
 }
 
 // CallTool carries out one tool call. A call that did not do what was asked

@@ -395,14 +395,23 @@ func (s *Session) ownSandbox(ctx context.Context) (id, note string, failure *too
 	return res.Created[0], fmt.Sprintf("Sandbox %s was started for this session and is used whenever sandbox_id is left out.", res.Created[0]), nil
 }
 
+// listWait bounds how long the list of tools waits for the daemon. An agent
+// asks for the list before anything else and waits for it, and a daemon
+// that takes the connection and never answers would hold it up for good.
+// The list of this build is a good answer in the meantime.
+const listWait = 2 * time.Second
+
 // Offered is the list of tools to show the agent: the tools of this build,
 // each with only the arguments that the daemon's own definition of it has.
 // Thus an agent of a daemon of 0.4.1 is not offered isolation. Where the
-// daemon does not answer, or gives a tool no arguments of its own, the
-// definition of this build stays. A call with an argument that the daemon
-// does not have then gets a refusal with the version of the daemon.
+// daemon does not answer within listWait, or gives a tool no arguments of
+// its own, the definition of this build stays. A call with an argument that
+// the daemon does not have then gets a refusal with the version of the
+// daemon.
 func (s *Session) Offered(ctx context.Context) []tools.Tool {
 	list := tools.List()
+	ctx, cancel := context.WithTimeout(ctx, listWait)
+	defer cancel()
 	defs, err := s.daemonTools(ctx)
 	if err != nil {
 		return list

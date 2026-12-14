@@ -425,15 +425,23 @@ func TestMCPWithNoKeySaysWhatToSet(t *testing.T) {
 			Content []struct{ Text string }
 		}
 	}
+	// The answers can come in any order: each one carries the id of its
+	// request.
 	lines := strings.Split(strings.TrimSpace(o.stdout), "\n")
-	if len(lines) != 2 || json.Unmarshal([]byte(lines[0]), &list) != nil || json.Unmarshal([]byte(lines[1]), &call) != nil {
+	answers := map[string]string{}
+	for _, line := range lines {
+		var head struct{ ID json.RawMessage }
+		json.Unmarshal([]byte(line), &head)
+		answers[string(head.ID)] = line
+	}
+	if len(lines) != 2 || json.Unmarshal([]byte(answers["1"]), &list) != nil || json.Unmarshal([]byte(answers["2"]), &call) != nil {
 		t.Fatalf("two requests gave this standard output:\n%s", o.stdout)
 	}
 	if len(list.Result.Tools) != 10 {
 		t.Fatalf("tools/list with no key gave %d tools", len(list.Result.Tools))
 	}
 	if !call.Result.IsError || len(call.Result.Content) != 1 {
-		t.Fatalf("a tool call with no key gave %s", lines[1])
+		t.Fatalf("a tool call with no key gave %s", answers["2"])
 	}
 	text := call.Result.Content[0].Text
 	for _, want := range []string{"BOXFORK_API_KEY", "BOXFORK_URL", "start the agent again"} {

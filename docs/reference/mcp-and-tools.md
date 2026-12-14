@@ -102,7 +102,9 @@ Rules:
   An agent does not show what a server writes before the protocol starts. Claude Code 2.1.346 showed only `Connection closed` for a server that stopped at its start.
 - The same occurs for each other error in the settings of the client. Examples are an address that is not valid and a key file that the command cannot read.
 - The command does not connect to the daemon when it starts. If the daemon does not answer, each tool call gives an error result. `tools/list` still works.
-  The first `tools/list` asks the daemon for `GET /v1/tools`. After the daemon answers, the session does not ask again.
+  Each `tools/list` asks the daemon for `GET /v1/tools`, until the daemon answers one time. After that answer, the session does not ask again.
+- A `tools/list` waits a maximum of 2 seconds for the answer of the daemon, and it does not wait for a restart of the daemon. Without the answer, it gives the tools of its own program.
+  See `listWait` in [session.go](../../internal/mcp/session.go). The server does each `tools/list` in a goroutine of its own. Thus `ping` and the other messages do not wait for the daemon.
 - If no `--url` and no `BOXFORK_URL` give an address, the error of a missing key or of a daemon that does not answer says so. It names `BOXFORK_URL` as the variable to set for a daemon on a different machine.
 - A wrong API key shows at the first tool call. The result text then starts with `The boxfork daemon refused the call:`.
 
@@ -682,6 +684,7 @@ Then `boxfork mcp` does these steps:
 
 1. It reads no more messages.
 2. If the input ended, it gives the calls under way a maximum of 5 seconds. A call that finishes in this time sends its answer.
+   A `tools/list` under way sends its answer in a maximum of 2 seconds.
 3. It cancels the calls that still run. The daemon stops their commands.
 4. It kills all sandboxes of the session at the same time. The time limit for all kills is 30 seconds.
 5. For each sandbox that it cannot kill, it writes a warning to its log. That sandbox stays until its timeout ends.
@@ -1373,6 +1376,8 @@ stdout:
 - No test in the repository starts a real agent program. The tests of the MCP server use a stand-in agent, written in Go.
 - The unit tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine.
   In CI, [mcp_e2e.py](../../scripts/proof/mcp_e2e.py) and [toolkit_e2e.py](../../scripts/proof/toolkit_e2e.py) run `boxfork mcp` and the tool kit against Docker with gVisor on x86_64, with a scripted client and a scripted model.
+- The time limit of `tools/list` ran in unit tests only. The daemon of the test took the connection and did not answer, answered after the limit, or refused the connection.
+  No test used an address at which no machine answers.
 - On macOS, the release workflow sends `boxfork mcp` an `initialize` request and a `tools/list` request only ([macos_client_check.sh](../../scripts/macos_client_check.sh)). No tool call from a Mac to a daemon runs in CI.
 - The GPU fields of the tools ran only against stand-ins, not against a real GPU. The same applies to `--max-gpus`.
 - The rules of [The sandboxes of a session](#the-sandboxes-of-a-session) and of [Limit on GPUs](#limit-on-gpus) ran against the test engine and `boxfork-testserver`.
