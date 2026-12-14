@@ -28,6 +28,26 @@ import (
 // status of a command run in a sandbox is passed on as it is.
 type exitError int
 
+// saidStatus is an error that is printed as any other and ends the command
+// with code: a program that a session could not start gets the status that
+// a shell and docker exec give it, 127 or 126.
+type saidStatus struct {
+	error
+	code int
+}
+
+func (s saidStatus) Unwrap() error { return s.error }
+
+// notStartedStatus gives err the status of a program that the daemon could
+// not start, where err is that refusal.
+func notStartedStatus(err error) error {
+	var apiErr *client.Error
+	if errors.As(err, &apiErr) && apiErr.Code == sandbox.CodeNotStarted && apiErr.ExitCode > 0 {
+		return saidStatus{err, apiErr.ExitCode}
+	}
+	return err
+}
+
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 // wrongLine is a command line that the flag package takes and that is wrong

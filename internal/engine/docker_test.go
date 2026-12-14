@@ -25,6 +25,11 @@ import (
 
 // fakeAPI is a stand-in Docker Engine API on a unix socket. It records what
 // the driver sends so tests can check the requests an engine would receive.
+type ranExec struct {
+	out  string
+	code int
+}
+
 type fakeAPI struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -53,7 +58,15 @@ type fakeAPI struct {
 	// ends the stream, and gives the exec the status 127 and no process.
 	execNotStarted     string
 	execNotStartedSeen int
-	requests           []string
+	// execWordsOn is the output that the words go to: 1, as Docker writes
+	// them, or 2, as Podman does. Zero is 1.
+	execWordsOn byte
+	// execRan is a program that ran and ended at once, on an engine that,
+	// as Podman, then gives no process ID: its output and its status.
+	execRan *ranExec
+	// execPid is the process ID that a look at a running exec gives.
+	execPid  int
+	requests []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
 	volumes     map[string]map[string]string
@@ -352,6 +365,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		notStarted := f.execNotStarted != ""
 		f.mu.Unlock()
+		f.mu.Lock()
+		ran, pid := f.execRan, f.execPid
+		f.mu.Unlock()
+		if ran != nil {
+			fmt.Fprintf(w, `{"ID":"e1","Running":false,"ExitCode":%d,"Pid":%d}`, ran.code, pid)
+			return
+		}
 		if notStarted {
 			// Docker marks the exec running before it tries the process, and
 			// a first look can come then.
@@ -397,15 +417,22 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer conn.Close()
 		rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 		f.mu.Lock()
-		words := f.execNotStarted
+		words, on, ran := f.execNotStarted, f.execWordsOn, f.execRan
 		f.mu.Unlock()
-		if words != "" {
+		if ran != nil {
+			words, on = ran.out, 1
+		}
+		if words != "" || ran != nil {
 			// What Docker does: the words where the output goes, as one chunk
 			// of the output without a terminal, and the end of the stream.
+			// Podman writes them on the error output.
+			if on == 0 {
+				on = 1
+			}
 			if tty {
-				rw.WriteString(words + "\r\n")
-			} else {
-				rw.Write(muxFrame(1, []byte(words+"\r\n")))
+				rw.WriteString(words)
+			} else if words != "" {
+				rw.Write(muxFrame(on, []byte(words)))
 			}
 			rw.Flush()
 			return
@@ -1280,7 +1307,7 @@ func TestAStreamOfASessionThatIsCutSaysSo(t *testing.T) {
 // the words of the engine, and no stream: handed back, the stream would carry
 // those words as what the program wrote.
 func TestASessionWhoseProgramTheEngineCouldNotStartIsNotStarted(t *testing.T) {
-	const words = `OCI runtime exec failed: exec failed: unable to start container process: exec: "make": executable file not found in $PATH: unknown`
+	const words = "OCI runtime exec failed: exec failed: unable to start container process: exec: \"make\": executable file not found in $PATH: unknown"
 	for _, tty := range []bool{false, true} {
 		f, d := startFakeAPI(t)
 		f.execNotStarted = words
@@ -1298,5 +1325,91 @@ func TestASessionWhoseProgramTheEngineCouldNotStartIsNotStarted(t *testing.T) {
 			}
 			t.Fatalf("terminal %v: %v (%T), want a NotStarted with the words and 127", tty, err, err)
 		}
+	}
+}
+
+// A program that ran and ended at once keeps its output and its status,
+// also on an engine that then gives no process ID and a status that Docker
+// gives an exec it could not start. Podman is such an engine.
+func TestAProgramThatRanKeepsItsStatusOnAnEngineThatGivesNoProcessID(t *testing.T) {
+	for _, tc := range []ranExec{{"out\n", 127}, {"", 126}, {"", 137}, {"Error: my own words\n", 126}} {
+		for _, tty := range []bool{false, true} {
+			f, d := startFakeAPI(t)
+			f.execRan = &tc
+			var s *ExecStream
+			var err error
+			if tty {
+				s, err = d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"sh"}}, 80, 24)
+			} else {
+				s, err = d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"sh"}})
+			}
+			if err != nil {
+				t.Fatalf("%+v, terminal %v: %v, want the stream of a program that ran", tc, tty, err)
+			}
+			var got []byte
+			buf := make([]byte, 256)
+			for {
+				var n int
+				var rerr error
+				if tty {
+					n, rerr = s.Stdout.Read(buf)
+				} else {
+					n, _, rerr = s.Next(buf)
+				}
+				got = append(got, buf[:n]...)
+				if rerr != nil {
+					break
+				}
+			}
+			code, werr := s.Wait(context.Background())
+			s.Close()
+			if string(got) != tc.out || werr != nil || code != tc.code {
+				t.Errorf("%+v, terminal %v: output %q, status %d (%v)", tc, tty, got, code, werr)
+			}
+		}
+	}
+}
+
+// Podman gives its word that the process did not start on the error output.
+func TestTheWordsOfPodmanThatTheProcessDidNotStartAreNotStarted(t *testing.T) {
+	const words = "Error: crun: executable file `make` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found"
+	f, d := startFakeAPI(t)
+	f.execNotStarted, f.execWordsOn = words, 2
+	_, err := d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"make"}})
+	var ns *NotStarted
+	if !errors.As(err, &ns) || ns.Text != words {
+		t.Fatalf("%v (%T)", err, err)
+	}
+}
+
+// The stream of a helper that the engine could not start is that
+// NotStarted; the same words from a helper that the engine says started are
+// not taken for the engine's.
+func TestTheHelperStreamIsNotStartedOnlyOnTheEnginesWord(t *testing.T) {
+	const words = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received"
+	f, d := startFakeAPI(t)
+	f.execNotStarted = words
+	s, err := d.Exec(context.Background(), "c1", ExecSpec{Argv: []string{"/.boxfork/guest", "run"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(s.Stdout)
+	s.Close()
+	var ns *NotStarted
+	if !errors.As(err, &ns) || ns.Text != words {
+		t.Fatalf("the engine's word: %v (%T)", err, err)
+	}
+
+	f, d = startFakeAPI(t)
+	f.execRan = &ranExec{out: words + "\n", code: 0}
+	f.execPid = 42
+	s, err = d.Exec(context.Background(), "c1", ExecSpec{Argv: []string{"/.boxfork/guest", "run"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.ReadAll(s.Stdout)
+	s.Close()
+	if errors.As(err, &ns) || err == nil {
+		t.Fatalf("a helper that started and wrote the words: %v (%T), want an error that is not a NotStarted", err, err)
 	}
 }

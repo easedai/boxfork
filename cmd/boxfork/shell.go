@@ -149,7 +149,7 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 		// started. boxfork run tells the two apart: a program that never
 		// started left nothing in the sandbox, and a session that ended
 		// without a status left the work of the program in it.
-		return notOpened{err}
+		return notOpened{notStartedStatus(err)}
 	}
 	defer sh.Close()
 	// A signal, or anything else that ends the wait, closes the session, so

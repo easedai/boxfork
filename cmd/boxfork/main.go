@@ -64,6 +64,11 @@ func fatal(err error) {
 	if errors.As(err, &status) {
 		os.Exit(int(status))
 	}
+	var said saidStatus
+	if errors.As(err, &said) {
+		fmt.Fprintln(os.Stderr, "boxfork:", plainText(err.Error()))
+		os.Exit(said.code)
+	}
 	// The text of an error can come from a sandbox: a path in the message of
 	// the helper, or a name of a file. plain shows what such text would
 	// otherwise do to the terminal of the person.

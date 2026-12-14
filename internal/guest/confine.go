@@ -103,15 +103,25 @@ const ConfineStatusFD = 4
 
 // ConfineStatus is why the launcher did not start its target.
 type ConfineStatus struct {
-	// Missing is MissingProgram or MissingDir, or empty for another reason.
-	Missing string `json:"missing,omitempty"`
-	Error   string `json:"error"`
+	// Why is what the launcher found by looking (see Look). Empty, it says
+	// that no file was at fault.
+	Why   *Why   `json:"why,omitempty"`
+	Error string `json:"error"`
 }
 
-// confineErr is a failure of the launcher that knows what was missing.
+// confineErr is a failure of the launcher that knows why.
 type confineErr struct {
-	missing string
-	err     error
+	why Why
+	err error
+}
+
+// withWhy gives err the reason that Look finds for name in dir, where it
+// finds one.
+func withWhy(err error, name, search, dir string) error {
+	if why := Look(name, search, dir); why != (Why{}) {
+		return &confineErr{why: why, err: err}
+	}
+	return err
 }
 
 func (e *confineErr) Error() string { return e.err.Error() }

@@ -108,8 +108,8 @@ func openKept(ctx context.Context, eng engine.Engine, containerID string, hello,
 	}
 	got := make(chan first, 1)
 	go func() {
-		if words, ok := guest.NotFrames(r); ok {
-			got <- first{err: &engine.NotStarted{Text: words}}
+		if _, ok := guest.NotFrames(r); ok {
+			got <- first{err: errNotAFrame}
 			return
 		}
 		typ, _, p, err := guest.ReadMux(r)
@@ -119,7 +119,7 @@ func openKept(ctx context.Context, eng engine.Engine, containerID string, hello,
 	case f := <-got:
 		var said guest.Hello
 		switch {
-		case errors.As(f.err, new(*engine.NotStarted)):
+		case errors.As(f.err, new(*engine.NotStarted)), errors.Is(f.err, errNotAFrame):
 			stream.Close()
 			return nil, false, f.err
 		case f.err != nil:
@@ -394,7 +394,7 @@ func (k *cmdConn) run(ctx context.Context, spec guest.RunSpec, stdin []byte, lim
 			ExitCode: run.exit.ExitCode, Signal: run.exit.Signal,
 			TimedOut: run.exit.TimedOut, Error: run.exit.Error,
 			Truncated: run.out.truncated || run.errOut.truncated,
-			missing:   run.exit.Missing,
+			why:       run.exit.Why,
 		}
 	}
 	heard, late := run.heard, unheard.C

@@ -162,6 +162,9 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// ExitCode is the status that a shell gives a program that the daemon
+	// could not start (the code not_started), and 0 for another error.
+	ExitCode int
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -440,8 +443,9 @@ func answerErr(res *http.Response) *Error {
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	var e struct {
 		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+			ExitCode int    `json:"exit_code"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(raw, &e) != nil || e.Error.Message == "" {
@@ -451,7 +455,7 @@ func answerErr(res *http.Response) *Error {
 				"something between this client and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took", res.Status)
 		}
 	}
-	return &Error{Status: res.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+	return &Error{Status: res.StatusCode, Code: e.Error.Code, Message: e.Error.Message, ExitCode: e.Error.ExitCode}
 }
 
 // gateway reports whether a status is the one of a proxy that could not get

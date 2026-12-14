@@ -820,7 +820,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			var apiErr *client.Error
 			if errors.As(ran, &apiErr) && apiErr.Code == sandbox.CodeNotStarted {
 				// The daemon says what is missing; that is no refusal.
-				return fmt.Errorf("%w\nboxfork: the program never started, so nothing of this run is left here", ran)
+				return notStartedStatus(fmt.Errorf("%w\nboxfork: the program never started, so nothing of this run is left here", ran))
 			}
 			return fmt.Errorf("the session of the program was refused: %w", ran)
 		}

@@ -92,18 +92,20 @@ func (p *Process) Next() (Event, error) {
 		}
 		if !p.checked {
 			p.checked = true
-			if words, ok := guest.NotFrames(p.out); ok {
-				return Event{}, p.m.helperNotStarted(p.id, words)
+			if _, ok := guest.NotFrames(p.out); ok {
+				return Event{}, errNotAFrame
 			}
 		}
 		typ, payload, err := guest.ReadFrame(p.out)
 		if err != nil {
+			if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+				return Event{}, p.m.helperNotStarted(p.id, ns.Text)
+			}
 			if !p.heard && !errors.Is(err, ErrReset) {
 				if said := firstLine(p.stream.Stderr()); said != "" {
 					// The helper ended before its first frame and said why
-					// on its error output: a sandbox at its limit of
-					// processes gives the helper no thread.
-					return Event{}, p.m.helperNotStarted(p.id, said)
+					// on its error output.
+					return Event{}, p.m.helperEnded(p.id, said)
 				}
 			}
 			return Event{}, p.lost(err)
@@ -177,9 +179,9 @@ type Result struct {
 	// Truncated is true when the output was longer than the limit and its end
 	// was dropped.
 	Truncated bool `json:"truncated,omitempty"`
-	// missing is what the helper did not find for a command it could not
-	// start; Run puts it in the words of Error.
-	missing string
+	// why is what the helper found for a command it could not start; Run
+	// puts it in the words of Error.
+	why *guest.Why
 }
 
 // capped keeps the first limit bytes written to it.
@@ -221,9 +223,9 @@ func (m *Manager) cutOff(id string, err error) error {
 // kept.go) where it can, and gets a connection of its own where it cannot.
 func (m *Manager) Run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
 	res, err := m.run(ctx, id, spec, stdin, limit)
-	if err == nil && res.missing != "" {
-		res.Error = m.commandFailed(id, spec, &guest.Exit{Error: res.Error, Missing: res.missing})
-		res.missing = ""
+	if err == nil && res.why != nil {
+		res.Error = m.commandFailed(id, spec, &guest.Exit{Error: res.Error, Why: res.why})
+		res.why = nil
 	}
 	return res, err
 }

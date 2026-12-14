@@ -615,8 +615,14 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "429": {
             "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
           },
           "default": {
             "$ref": "#/components/responses/default"
@@ -720,11 +726,17 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "429": {
             "$ref": "#/components/responses/429"
           },
           "502": {
             "$ref": "#/components/responses/502"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
           },
           "default": {
             "$ref": "#/components/responses/default"
@@ -1422,6 +1434,9 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "default": {
             "$ref": "#/components/responses/default"
           }
@@ -1497,6 +1512,9 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "default": {
             "$ref": "#/components/responses/default"
           }
@@ -1545,6 +1563,9 @@
           },
           "404": {
             "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "default": {
             "$ref": "#/components/responses/default"
@@ -1603,6 +1624,9 @@
           },
           "404": {
             "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "default": {
             "$ref": "#/components/responses/default"
@@ -1670,6 +1694,9 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "default": {
             "$ref": "#/components/responses/default"
           }
@@ -1722,6 +1749,9 @@
           "404": {
             "$ref": "#/components/responses/404"
           },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
           "default": {
             "$ref": "#/components/responses/default"
           }
@@ -1773,6 +1803,9 @@
           },
           "404": {
             "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
           },
           "default": {
             "$ref": "#/components/responses/default"
@@ -1969,6 +2002,16 @@
           }
         }
       },
+      "503": {
+        "description": "The daemon stops.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "default": {
         "description": "Another error. The code in the body names it.",
         "content": {
@@ -2051,6 +2094,10 @@
               "message": {
                 "type": "string",
                 "description": "Text for a person."
+              },
+              "exit_code": {
+                "type": "integer",
+                "description": "Only with the code not_started: the status that a shell gives the program, 127 for one that is not there and 126 for one that cannot be executed."
               }
             },
             "required": [

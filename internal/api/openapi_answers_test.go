@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"boxfork/internal/apitest"
+	"boxfork/internal/engine"
 	"boxfork/internal/sandbox"
 )
 
@@ -99,6 +100,26 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/1"), req{header: upgrade("boxfork-port")}, 502)
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/0"), req{header: upgrade("boxfork-port")}, 400)
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{}, 400)
+
+	// A program that the sandbox does not have, and a helper that the
+	// engine could not start: 409 not_started on the routes of terminals,
+	// ports and files. The test engine refuses a program whose name starts
+	// with "not-installed", as Docker does.
+	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["not-installed-make"]}`, header: upgrade("boxfork-shell")}, 409)
+	d.Engine.SetFail("ExecPipes", &engine.NotStarted{Text: "OCI runtime exec failed: procReady not received", Code: 126})
+	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{header: upgrade("boxfork-port")}, 409)
+	d.Engine.SetFail("ExecPipes", nil)
+	d.Engine.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		return &engine.ExecStream{Stdin: io.Discard, Stdout: notStartedReader{}, Stderr: func() string { return "" }, Closer: io.NopCloser(nil)}
+	}
+	c.call("GET", "/v1/sandboxes/{id}/files", at("/files?path=/etc/hostname"), req{}, 409)
+	c.call("PUT", "/v1/sandboxes/{id}/files", at("/files?path=/tmp/x"), req{raw: []byte("x")}, 409)
+	c.call("DELETE", "/v1/sandboxes/{id}/files", at("/files?path=/tmp/x"), req{}, 409)
+	c.call("GET", "/v1/sandboxes/{id}/files/stat", at("/files/stat?path=/"), req{}, 409)
+	c.call("GET", "/v1/sandboxes/{id}/files/list", at("/files/list?path=/"), req{}, 409)
+	c.call("POST", "/v1/sandboxes/{id}/files/mkdir", at("/files/mkdir"), req{json: `{"path": "/tmp/d"}`}, 409)
+	c.call("POST", "/v1/sandboxes/{id}/files/rename", at("/files/rename"), req{json: `{"from": "/tmp/a", "to": "/tmp/b"}`}, 409)
+	d.Engine.ExecHook = nil
 
 	snap := c.call("POST", "/v1/sandboxes/{id}/snapshot", at("/snapshot"), req{json: `{"metadata": {"step": "1"}}`}, 201)
 	snapID := snap["id"].(string)
@@ -187,6 +208,12 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 
 	wakesNotPermitted(t, c)
 	sessionsAtTheLimit(t, c)
+
+	// A daemon that stops opens no terminal and no port: 503
+	// daemon_stopping. It is the last call to the daemon.
+	d.Manager.EndSessions(context.Background())
+	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["true"]}`, header: upgrade("boxfork-shell")}, 503)
+	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{header: upgrade("boxfork-port")}, 503)
 
 	for _, op := range f.operations() {
 		for _, status := range op.statuses() {
@@ -867,4 +894,12 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// notStartedReader is the stream of a helper whose engine says that it could
+// not start it, as the Docker driver does at the first read.
+type notStartedReader struct{}
+
+func (notStartedReader) Read([]byte) (int, error) {
+	return 0, &engine.NotStarted{Text: "OCI runtime exec failed: procReady not received", Code: 126}
 }

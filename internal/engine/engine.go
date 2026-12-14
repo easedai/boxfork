@@ -10,6 +10,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"boxfork/internal/guest"
 )
 
 // ErrNotFound reports a container or image the engine does not have.
@@ -368,22 +370,23 @@ type Said struct{ Text string }
 func (s Said) Error() string { return s.Text }
 
 // NotStarted reports a process that the engine could not start in a
-// container: nothing of it ran. Text is what the engine or the launcher said,
-// in the words of the container runtime; the daemon logs it and tells the
-// client what was missing where it knows that. Code is the exit status the
-// engine gave the process, where it gave one: Docker gives 127 to a program
-// or a directory that it did not find. Missing is guest.MissingProgram or
-// guest.MissingDir where the engine knows which was missing, and empty where
-// it does not.
+// container: nothing of it ran. An engine gives it only on its own word that
+// the start failed, never on a status or a process ID: a program that ran
+// can end with any status, and Podman gives an exec that ended no process
+// ID. Text is what the engine or the launcher said, in the words of the
+// container runtime; it can hold words of the sandbox, which can replace
+// the helper. Code is the exit status the engine gave, where it gave one.
+// Why is what the launcher found by looking, where it looked (see
+// guest.Look), and nil where it did not.
 //
 // An engine that hands the stream of such a process to its caller as the
 // output of the process makes its caller read the words of the runtime as
 // the output of a program: the daemon then reads them as frames of the
 // helper, or a person reads them as what their program printed.
 type NotStarted struct {
-	Text    string
-	Code    int
-	Missing string
+	Text string
+	Code int
+	Why  *guest.Why
 }
 
 func (e *NotStarted) Error() string { return "the process could not be started: " + e.Text }

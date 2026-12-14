@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"sort"
@@ -109,12 +108,18 @@ type command struct {
 // the daemon. A command that cannot be started is reported with an Exit frame,
 // and nil is returned.
 func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
-	failWith := func(msg, missing string) *command {
-		b, _ := json.Marshal(Exit{ExitCode: 127, Error: msg, Missing: missing})
+	failWith := func(msg string, why Why) *command {
+		// 127 for every command that did not start, as the API has it;
+		// Why says the cause.
+		exit := Exit{ExitCode: 127, Error: msg}
+		if why != (Why{}) {
+			exit.Why = &why
+		}
+		b, _ := json.Marshal(exit)
 		emit(FrameExit, b)
 		return nil
 	}
-	fail := func(msg string) *command { return failWith(msg, "") }
+	fail := func(msg string) *command { return failWith(msg, Why{}) }
 
 	var cmd *exec.Cmd
 	switch {
@@ -131,8 +136,8 @@ func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
 	// The start of a command in a directory that is not there fails as
 	// "fork/exec <program>: no such file or directory", which names the
 	// program. So the directory is looked at first.
-	if missing := missingDir(spec.Cwd); missing != nil {
-		return failWith(missing.Error(), MissingDir)
+	if why := lookDir(spec.Cwd); why != (Why{}) {
+		return failWith("the directory to start in cannot be used", why)
 	}
 	cmd.Dir = spec.Cwd
 	cmd.Env = mergeEnv(os.Environ(), spec.Env)
@@ -173,7 +178,7 @@ func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
 		if stdin != nil {
 			stdin.Close()
 		}
-		return failWith(err.Error(), missingProgram(err))
+		return failWith(err.Error(), Look(cmd.Args[0], pathOf(cmd.Env), spec.Cwd))
 	}
 	outW.Close()
 	errW.Close()
@@ -292,39 +297,6 @@ func (c *command) wait() (reported bool) {
 	b, _ := json.Marshal(exit)
 	c.emit(FrameExit, b)
 	return true
-}
-
-// missingDir says why a command cannot start in dir, where dir is not a
-// directory of the sandbox: it is not there, or it is not a directory.
-func missingDir(dir string) error {
-	if dir == "" {
-		return nil
-	}
-	st, err := os.Stat(dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-		return fmt.Errorf("the directory %s is not in the sandbox", dir)
-	case err == nil && !st.IsDir():
-		return fmt.Errorf("%s is not a directory", dir)
-	}
-	return nil
-}
-
-// missingProgram says MissingProgram for the failed start of a program
-// that is not there: a name that no directory of the PATH holds, or a path
-// to no file. A script whose interpreter is not there fails as a program
-// that is not there does, and the script is there: that is another reason.
-func missingProgram(err error) string {
-	var pe *fs.PathError
-	switch {
-	case errors.Is(err, exec.ErrNotFound):
-		return MissingProgram
-	case errors.As(err, &pe) && errors.Is(err, fs.ErrNotExist):
-		if _, serr := os.Stat(pe.Path); errors.Is(serr, fs.ErrNotExist) {
-			return MissingProgram
-		}
-	}
-	return ""
 }
 
 // runCmd implements `guest run`. It returns the helper's own exit status, not

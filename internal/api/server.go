@@ -247,6 +247,10 @@ type errorBody struct {
 	Error struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		// ExitCode is, for the code not_started, the status that a shell
+		// gives the program: 127 for one that is not there, 126 for one
+		// that cannot be executed.
+		ExitCode *int `json:"exit_code,omitempty"`
 	} `json:"error"`
 }
 
@@ -259,9 +263,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // WriteError answers with the API's error body: a stable code for a program
 // and a message for a person.
 func WriteError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, errorAnswer(code, msg, 0))
+}
+
+// WriteErrorStatus is WriteError with the exit status of a program that
+// could not start, which a client gives as its own; 0 gives none.
+func WriteErrorStatus(w http.ResponseWriter, status int, code, msg string, exitCode int) {
+	writeJSON(w, status, errorAnswer(code, msg, exitCode))
+}
+
+func errorAnswer(code, msg string, exitCode int) errorBody {
 	var body errorBody
 	body.Error.Code, body.Error.Message = code, msg
-	writeJSON(w, status, body)
+	if exitCode > 0 {
+		body.Error.ExitCode = &exitCode
+	}
+	return body
 }
 
 // bridgeStatus gives each code of a port bridge that the sandbox did not
@@ -327,7 +344,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &notStarted):
 		// A state of the sandbox, as a port bridge to a sandbox with an old
 		// helper is: what it has in it, or how many processes run in it.
-		WriteError(w, http.StatusConflict, sandbox.CodeNotStarted, notStarted.Msg)
+		WriteErrorStatus(w, http.StatusConflict, sandbox.CodeNotStarted, notStarted.Msg, notStarted.ExitCode)
 	case errors.As(err, &unsup):
 		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
 	case errors.As(err, &denied):

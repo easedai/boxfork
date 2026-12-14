@@ -308,10 +308,12 @@ func runConfine(args []string, errOut io.Writer) int {
 	}
 	fmt.Fprintln(errOut, "guest confine:", oneLine(err.Error()))
 	if status != nil {
-		said := ConfineStatus{Error: oneLine(err.Error())}
+		// A Why with nothing in it says that no file was at fault: the
+		// daemon does not look again.
+		said := ConfineStatus{Error: oneLine(err.Error()), Why: &Why{}}
 		var ce *confineErr
 		if errors.As(err, &ce) {
-			said.Missing = ce.missing
+			said.Why = &ce.why
 		}
 		raw, _ := json.Marshal(said)
 		status.Write(append(raw, '\n'))
@@ -393,8 +395,8 @@ func confine(spec ConfineSpec, argv []string) error {
 	if spec.Cwd != "" {
 		if err := syscall.Chdir(spec.Cwd); err != nil {
 			err = fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
-			if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) {
-				return &confineErr{missing: MissingDir, err: err}
+			if why := lookDir(spec.Cwd); why != (Why{}) {
+				return &confineErr{why: why, err: err}
 			}
 			return err
 		}
@@ -444,15 +446,11 @@ func execFirst(progs, argv, env []string) error {
 			return fmt.Errorf("running %s: %w", argv[0], err)
 		}
 	}
-	err := fmt.Errorf("running %s: %w", argv[0], first)
-	if first == syscall.ENOENT && len(progs) == 1 {
-		// A path to no file. A script whose interpreter is not there fails
-		// the same way, and the script is there: that is another reason.
-		if _, serr := os.Stat(progs[0]); errors.Is(serr, os.ErrNotExist) {
-			return &confineErr{missing: MissingProgram, err: err}
-		}
-	}
-	return err
+	// A script whose interpreter is not there fails as a path to no file
+	// does, and a program for another CPU as a file of no known format:
+	// the look says which. The directory of the process is the one to
+	// start in already.
+	return withWhy(fmt.Errorf("running %s: %w", argv[0], first), argv[0], pathOf(env), "")
 }
 
 // lookPath gives the files that can run for name, in the order a shell
@@ -483,7 +481,7 @@ func lookPath(name string, env []string) ([]string, error) {
 	if len(progs) > 0 {
 		return progs, nil
 	}
-	return nil, &confineErr{missing: MissingProgram, err: fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search)}
+	return nil, withWhy(fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search), name, search, "")
 }
 
 // accessExec is X_OK of access(2): may this user run the file.

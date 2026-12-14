@@ -225,10 +225,10 @@ var operations = map[string]operation{
 			json: sandbox.Result{}, stream: event{}}}, errors: []int{400, 403, 404, 409}},
 	"POST /v1/sandboxes/{id}/shell": {id: "openShell", tag: "Terminals", summary: "Open a terminal in a sandbox.", upgrade: ShellUpgrade,
 		answers: []answer{{status: 101, desc: "The connection is now the terminal session. It carries frames in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#the-frames gives the frames."}},
-		errors:  []int{400, 403, 404, 429}},
+		errors:  []int{400, 403, 404, 409, 429, 503}},
 	"POST /v1/sandboxes/{id}/ports/{port}": {id: "openPort", tag: "Ports", summary: "Open a connection to a port of a sandbox.", upgrade: PortUpgrade,
 		answers: []answer{{status: 101, desc: "The connection now carries the bytes of the port in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#what-the-connection-carries gives it."}},
-		errors:  []int{400, 403, 404, 429, 502}},
+		errors:  []int{400, 403, 404, 409, 429, 502, 503}},
 	"POST /v1/sandboxes/{id}/snapshot": {id: "createSnapshot", tag: "Snapshots", summary: "Create a snapshot.",
 		answers: []answer{{status: 201, desc: "The snapshot.", json: sandbox.Snapshot{}}}, errors: []int{404}},
 	"POST /v1/sandboxes/{id}/fork": {id: "forkSandbox", tag: "Snapshots", summary: "Fork a sandbox.",
@@ -261,20 +261,20 @@ var operations = map[string]operation{
 	"DELETE /v1/pools/{id}": {id: "deletePool", tag: "Pools", summary: "Delete a pool.",
 		answers: []answer{{status: 204, desc: "The pool and its waiting sandboxes are gone."}}, errors: []int{404}},
 	"GET /v1/sandboxes/{id}/files": {id: "readFile", tag: "Files", summary: "Download a file.", query: []queryParam{pathQuery, withinQuery},
-		answers: []answer{{status: 200, desc: "The content of the file.", binary: true}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 200, desc: "The content of the file.", binary: true}}, errors: []int{400, 403, 404, 409}},
 	"PUT /v1/sandboxes/{id}/files": {id: "writeFile", tag: "Files", summary: "Upload a file.", body: "binary",
 		query:   []queryParam{pathQuery, {name: "mode", description: "The permission bits of the file, in octal, for example 644 or 755."}},
-		answers: []answer{{status: 200, desc: "The file is written.", json: fileWritten{}}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 200, desc: "The file is written.", json: fileWritten{}}}, errors: []int{400, 403, 404, 409}},
 	"DELETE /v1/sandboxes/{id}/files": {id: "removeFile", tag: "Files", summary: "Remove a file or a directory.", query: []queryParam{pathQuery},
-		answers: []answer{{status: 204, desc: "The path is gone."}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 204, desc: "The path is gone."}}, errors: []int{400, 403, 404, 409}},
 	"GET /v1/sandboxes/{id}/files/stat": {id: "statFile", tag: "Files", summary: "Describe one path.", query: []queryParam{pathQuery},
-		answers: []answer{{status: 200, desc: "The path.", json: entry{}}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 200, desc: "The path.", json: entry{}}}, errors: []int{400, 403, 404, 409}},
 	"GET /v1/sandboxes/{id}/files/list": {id: "listDirectory", tag: "Files", summary: "List a directory.", query: []queryParam{pathQuery, withinQuery},
-		answers: []answer{{status: 200, desc: "The entries of the directory.", json: entryList{}}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 200, desc: "The entries of the directory.", json: entryList{}}}, errors: []int{400, 403, 404, 409}},
 	"POST /v1/sandboxes/{id}/files/mkdir": {id: "makeDirectory", tag: "Files", summary: "Make a directory.",
-		answers: []answer{{status: 204, desc: "The directory exists."}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 204, desc: "The directory exists."}}, errors: []int{400, 403, 404, 409}},
 	"POST /v1/sandboxes/{id}/files/rename": {id: "renameFile", tag: "Files", summary: "Move a file or a directory.",
-		answers: []answer{{status: 204, desc: "The path is moved."}}, errors: []int{400, 403, 404}},
+		answers: []answer{{status: 204, desc: "The path is moved."}}, errors: []int{400, 403, 404, 409}},
 	"GET /v1/tools": {id: "listTools", tag: "Tools", summary: "List the tools for a model.",
 		answers: []answer{{status: 200, desc: "The tools, each with the JSON Schema of its arguments.", json: toolList{}}}},
 	"POST /v1/tools/{name}": {id: "callTool", tag: "Tools", summary: "Do one tool call.", body: "tool",
@@ -293,6 +293,7 @@ var errorAnswers = map[int]string{
 	409: "The state of the object does not permit the request.",
 	429: "The daemon or the sandbox is at a limit.",
 	502: "Nothing in the sandbox listens on the port.",
+	503: "The daemon stops.",
 }
 
 func TestOpenAPIFile(t *testing.T) {
@@ -397,6 +398,7 @@ func makeOpenAPI(t *testing.T, version string) []byte {
 			{"properties", obj{
 				{"code", obj{{"$ref", "#/components/schemas/ErrorCode"}}},
 				{"message", obj{{"type", "string"}, {"description", "Text for a person."}}},
+				{"exit_code", obj{{"type", "integer"}, {"description", "Only with the code not_started: the status that a shell gives the program, 127 for one that is not there and 126 for one that cannot be executed."}}},
 			}},
 			{"required", []string{"code", "message"}},
 		}}}},
@@ -861,7 +863,7 @@ func errorCodes(t *testing.T) map[string][]int {
 			if !ok {
 				return true
 			}
-			if fun, ok := call.Fun.(*ast.Ident); !ok || fun.Name != "WriteError" || len(call.Args) != 4 {
+			if fun, ok := call.Fun.(*ast.Ident); !ok || !(fun.Name == "WriteError" && len(call.Args) == 4 || fun.Name == "WriteErrorStatus" && len(call.Args) == 5) {
 				return true
 			}
 			at := fset.Position(call.Pos())

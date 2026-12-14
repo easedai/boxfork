@@ -658,7 +658,7 @@ func (d *Docker) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStrea
 	if err != nil {
 		return nil, err
 	}
-	dm := &demux{r: br}
+	dm := &demux{r: br, inspect: func(ctx context.Context) (execInfo, error) { return d.execInfo(ctx, execID) }}
 	return &ExecStream{Stdin: conn, Stdout: dm, Stderr: dm.stderrText, Closer: conn}, nil
 }
 
@@ -680,7 +680,7 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 	if err != nil {
 		return nil, err
 	}
-	if err := d.execStarted(ctx, execID, conn, br.Read); err != nil {
+	if err := d.execStarted(ctx, execID, conn, br, false); err != nil {
 		return nil, err
 	}
 	// The size in the exec is not enough. Docker under gVisor gave the
@@ -725,7 +725,7 @@ func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*Exec
 		return nil, err
 	}
 	out := &chunks{r: br}
-	if err := d.execStarted(ctx, execID, conn, func(p []byte) (int, error) { n, _, err := out.next(p); return n, err }); err != nil {
+	if err := d.execStarted(ctx, execID, conn, br, true); err != nil {
 		return nil, err
 	}
 	return &ExecStream{
@@ -896,50 +896,61 @@ func (d *Docker) execInfo(ctx context.Context, execID string) (execInfo, error) 
 	return raw, err
 }
 
-// execStarted waits until the engine has started the process of an exec, or
-// has given up on it. Docker answers the start of an exec before it starts
-// the process. When it cannot start it, it writes its reason where the
-// output of the process goes ("OCI runtime exec failed: ..."), ends the
-// stream, and gives the exec an exit code and no process id. A stream handed
-// back then would carry the words of the runtime as what the program wrote,
-// with the status that Docker chose as the program's own. So a session's
-// stream is handed back only once its process started; an exec that ended
-// without one is a NotStarted with those words, read with read.
+// startError reports whether p, the start of the output of an exec, is the
+// engine's own word that it could not start the process. Docker writes
+// "OCI runtime exec failed: ..." where the output goes and ends the
+// stream; Podman writes "Error: <runtime>: ..." on the error output, such
+// as "Error: crun: executable file `make` not found in $PATH: ...". A status or a process ID says nothing of it: a program that
+// ran can end with any status, and Podman gives no process ID to an exec
+// that ended.
+func startError(p []byte) bool {
+	if bytes.HasPrefix(p, []byte("OCI runtime exec failed")) {
+		return true
+	}
+	rest, ok := bytes.CutPrefix(p, []byte("Error: "))
+	if !ok {
+		return false
+	}
+	for _, runtime := range []string{"crun: ", "runc: ", "runsc: ", "youki: ", "krun: "} {
+		if bytes.HasPrefix(rest, []byte(runtime)) {
+			return true
+		}
+	}
+	return bytes.Contains(rest, []byte("OCI runtime"))
+}
+
+// maxStartError bounds what is read of the words of an engine.
+const maxStartError = 4 << 10
+
+// execStarted waits until the process of a session's exec has started, or
+// the exec has ended, and in the second case looks at the start of its
+// output. Where that is the engine's word that the process did not start,
+// the session is a NotStarted with those words, and no stream: handed back,
+// it would carry them as what the program wrote. Every other output stays
+// in br for the reader, as it came. muxed is the stream without a terminal,
+// whose pieces have a header each.
 //
-// An engine that cannot say, that gives no process id, or that has not
-// started the process in the wait, gets the stream handed back as before.
-func (d *Docker) execStarted(ctx context.Context, execID string, conn net.Conn, read func([]byte) (int, error)) error {
+// An exec with a process ID started. One that has neither ended nor got a
+// process ID in the wait is handed back as it is.
+func (d *Docker) execStarted(ctx context.Context, execID string, conn net.Conn, br *bufio.Reader, muxed bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for {
 		st, err := d.execInfo(ctx, execID)
 		switch {
 		case err != nil, st.Pid != 0:
-			// Running alone does not say that the process started: Docker
-			// marks an exec running before it starts its process.
 			return nil
-		case st.Running:
-			// The start is under way.
-		case st.ExitCode != nil && *st.ExitCode < 126:
-			// A program that ran and ended before this asked, on an engine
-			// that gives no process id. Docker gives an exec that it could
-			// not start 126, 127 for a file that it did not find, or 128.
-			return nil
-		case st.ExitCode != nil:
-			// The engine ends the stream after its words, and this does not
-			// wait for good if it does not.
+		case !st.Running && st.ExitCode != nil:
+			// The engine ends the stream after its words, so a look at the
+			// start of it does not wait for good.
 			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			var words []byte
-			buf := make([]byte, 1024)
-			for len(words) < 4<<10 {
-				n, err := read(buf)
-				words = append(words, buf[:n]...)
-				if err != nil {
-					break
-				}
+			words, ok := peekStartError(br, muxed)
+			conn.SetReadDeadline(time.Time{})
+			if !ok {
+				return nil
 			}
 			conn.Close()
-			return &NotStarted{Text: strings.TrimSpace(strings.ToValidUTF8(string(words), "?")), Code: *st.ExitCode}
+			return &NotStarted{Text: words, Code: *st.ExitCode}
 		}
 		select {
 		case <-ctx.Done():
@@ -947,6 +958,40 @@ func (d *Docker) execStarted(ctx context.Context, execID string, conn net.Conn, 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// peekStartError looks at the first piece of a stream without taking it.
+// Where it is the engine's word that the process did not start, it reads
+// the words and gives them.
+func peekStartError(br *bufio.Reader, muxed bool) (string, bool) {
+	skip, want := 0, 256
+	if muxed {
+		h, err := br.Peek(8)
+		if err != nil {
+			return "", false
+		}
+		skip = 8
+		want = min(want, int(binary.BigEndian.Uint32(h[4:])))
+	}
+	b, _ := br.Peek(min(br.Size(), skip+want))
+	if len(b) <= skip || !startError(b[skip:]) {
+		return "", false
+	}
+	var words []byte
+	if muxed {
+		c := &chunks{r: br}
+		buf := make([]byte, 1024)
+		for len(words) < maxStartError {
+			n, _, err := c.next(buf)
+			words = append(words, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+	} else {
+		words, _ = io.ReadAll(io.LimitReader(br, maxStartError))
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(words), "?")), true
 }
 
 // execWait returns an exec's exit code. The stream of a terminal carries no
@@ -978,12 +1023,45 @@ func (d *Docker) execWait(ctx context.Context, execID string) (int, error) {
 type demux struct {
 	r      *bufio.Reader
 	remain int
+	// inspect asks the engine about the exec; checked is set once the
+	// first piece was looked at (see notStarted).
+	inspect func(context.Context) (execInfo, error)
+	checked bool
 
 	mu     sync.Mutex
 	stderr bytes.Buffer
 }
 
 const maxStderr = 16 << 10
+
+// notStarted looks at the first piece of the stream of a helper. Where it
+// is the engine's word that the process did not start, and the engine says
+// that the exec ended with no process, the stream is that NotStarted. The
+// words of a helper that something in the sandbox replaced are not taken
+// for the engine's where the engine says that it started.
+func (d *demux) notStarted() error {
+	words, ok := peekStartError(d.r, true)
+	if !ok || d.inspect == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Docker marks an exec running before it tries the process, and a look
+	// can come before the mark goes.
+	st, err := d.inspect(ctx)
+	for err == nil && st.Running && st.Pid == 0 && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		st, err = d.inspect(ctx)
+	}
+	if err == nil && st.Pid != 0 {
+		return errors.New("the helper of the sandbox wrote words that only the engine writes, and the engine says that the helper started; something in the sandbox may have replaced the helper")
+	}
+	ns := &NotStarted{Text: words}
+	if st.ExitCode != nil {
+		ns.Code = *st.ExitCode
+	}
+	return ns
+}
 
 func (d *demux) stderrText() string {
 	d.mu.Lock()
@@ -992,6 +1070,12 @@ func (d *demux) stderrText() string {
 }
 
 func (d *demux) Read(p []byte) (int, error) {
+	if !d.checked {
+		d.checked = true
+		if err := d.notStarted(); err != nil {
+			return 0, err
+		}
+	}
 	for d.remain == 0 {
 		var h [8]byte
 		if _, err := io.ReadFull(d.r, h[:]); err != nil {

@@ -189,7 +189,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 		return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
 	})
 	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-		return nil, m.startFailed(ctx, id, argv, req.Cwd, ns)
+		return nil, m.startFailed(ctx, id, argv, req.Cwd, req.Env, ns)
 	}
 	if err != nil {
 		return nil, err

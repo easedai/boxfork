@@ -68,20 +68,29 @@ func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// helperSaid is a helper that ended before its answer and said why.
+type helperSaid struct{ words string }
+
+func (h *helperSaid) Error() string { return "the helper ended before it answered: " + h.words }
+
 // answerOf is answer for a call of a client: what the engine said in place
 // of the helper's answer is the error of a process that did not start.
 func (m *Manager) answerOf(id string, stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
 	h, err := answer(stream, r)
-	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+	var said *helperSaid
+	switch ns := (*engine.NotStarted)(nil); {
+	case errors.As(err, &ns):
 		return h, m.helperNotStarted(id, ns.Text)
+	case errors.As(err, &said):
+		return h, m.helperEnded(id, said.words)
 	}
 	return h, err
 }
 
 // answer reads the helper's answer line.
 func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
-	if words, ok := guest.NotAnAnswer(r); ok {
-		return guest.FSHeader{}, &engine.NotStarted{Text: words}
+	if _, ok := guest.NotAnAnswer(r); ok {
+		return guest.FSHeader{}, errNotAFrame
 	}
 	line, err := readLine(r, maxAnswer)
 	if err == errAnswerTooLarge {
@@ -90,11 +99,14 @@ func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) 
 	if errors.Is(err, ErrReset) {
 		return guest.FSHeader{}, ErrReset
 	}
+	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
+		return guest.FSHeader{}, err
+	}
 	if err != nil {
 		if said := firstLine(stream.Stderr()); said != "" && len(line) == 0 {
 			// The helper ended before its answer and said why: see
 			// Process.Next.
-			return guest.FSHeader{}, &engine.NotStarted{Text: said}
+			return guest.FSHeader{}, &helperSaid{said}
 		}
 		msg := "the file operation's connection to the sandbox was lost"
 		if detail := stream.Stderr(); detail != "" {

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -233,16 +232,13 @@ func commandOf(spec SessionSpec) (*exec.Cmd, int, error) {
 // the error output, gives the status, and waits for the daemon as at the
 // end of a program.
 func failSession(in io.Reader, out io.Writer, spec SessionSpec, code int, err error) int {
-	// What was missing, in the words that the daemon gives for a command
-	// (see Exit.Missing). The status frame carries them too, for an engine
-	// that reads them there.
+	// Why, in the words that the daemon gives for a command (see Look).
+	// The status frame carries it too, for an engine that reads it there.
 	exit := Exit{ExitCode: code, Error: err.Error()}
-	if missingDir(spec.Cwd) != nil {
-		exit.Missing = MissingDir
-		exit.Error = fmt.Sprintf("the directory %s is not in the sandbox", spec.Cwd)
-	} else if missingProgram(err) == MissingProgram {
-		exit.Missing = MissingProgram
-		exit.Error = fmt.Sprintf("the program %s is not in the sandbox: no directory of its PATH holds it", strconv.Quote(spec.Argv[0]))
+	if why := Look(spec.Argv[0], os.Getenv("PATH"), spec.Cwd); why != (Why{}) {
+		exit.Why = &why
+		exit.ExitCode = why.Status()
+		exit.Error = why.Words(spec.Argv[0], spec.Cwd)
 	}
 	l := newSessionLink(in, out, spec)
 	l.out(FrameStderr).Write([]byte("boxfork: " + exit.Error + "\n"))

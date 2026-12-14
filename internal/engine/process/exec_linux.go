@@ -251,13 +251,13 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 		}
 		// The launcher ends at once; its status is of no further use.
 		r.Close()
-		// The launcher says what was missing where it was; the status of
-		// a shell, 127 for that and 126 for another reason, says no more.
+		// The status that a shell gives for the reason the launcher found,
+		// and 126 for another.
 		code := 126
-		if st.Missing != "" {
-			code = 127
+		if st.Why != nil {
+			code = st.Why.Status()
 		}
-		return nil, &engine.NotStarted{Text: st.Error, Missing: st.Missing, Code: code}
+		return nil, &engine.NotStarted{Text: st.Error, Why: st.Why, Code: code}
 	}
 	return r, nil
 }

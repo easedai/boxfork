@@ -17,9 +17,9 @@ import (
 const engineWords = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\r\n"
 
 // Every stream of the helper (a command over the kept connection or over a
-// connection of its own, a streamed command, a file call) that carries the
-// words of the engine in place of the helper says that the sandbox could not
-// start a process, with those words, and never gives a frame size.
+// connection of its own, a streamed command, a file call) whose engine says
+// that it could not start the helper says that the sandbox could not start
+// a process, with the engine's words marked, and never gives a frame size.
 func TestAStreamThatCarriesTheWordsOfTheEngineSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
 	ctx := context.Background()
 	check := func(t *testing.T, what string, err error) {
@@ -28,21 +28,21 @@ func TestAStreamThatCarriesTheWordsOfTheEngineSaysTheSandboxCouldNotStartAProces
 		if !errors.As(err, &ns) {
 			t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
 		}
-		if !strings.Contains(ns.Msg, "the sandbox could not start a process: procReady not received") || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
+		if !strings.Contains(ns.Msg, `the sandbox could not start a process. The engine or the sandbox said: "procReady not received"`) || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
 			t.Fatalf("%s: %q", what, ns.Msg)
 		}
 	}
 	for _, idle := range []time.Duration{0, -1} {
 		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
 		sb := mustCreate(t, e.m, CreateRequest{})
-		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(notStartedReader{}) }
 		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
 		check(t, "a command, connection kept: "+map[bool]string{true: "yes", false: "no"}[idle == 0], err)
 	}
 
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(notStartedReader{}) }
 	p, err := e.m.Exec(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"})
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *tes
 	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords, Code: 126})
 	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
 	var ns *NotStartedError
-	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, "could not start a process: procReady not received") {
+	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `could not start a process. The engine or the sandbox said: "procReady not received"`) {
 		t.Fatalf("%v (%T)", err, err)
 	}
 }
@@ -158,7 +158,7 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t
 	} {
 		err := call()
 		var ns *NotStartedError
-		if !errors.As(err, &ns) || !strings.Contains(ns.Msg, "could not start a process: runtime: failed to create new OS thread (have 2 already; errno=11).") || strings.Contains(ns.Msg, "runtime stack") {
+		if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `ended before it started the command. It said: "runtime: failed to create new OS thread (have 2 already; errno=11)". One cause is a sandbox at its limit of processes`) || strings.Contains(ns.Msg, "runtime stack") {
 			t.Errorf("%s: %v (%T)", what, err, err)
 		}
 	}
@@ -170,10 +170,53 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t
 func TestASessionRefusedForAnotherReasonSaysThatReason(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "entering /x to start in it: permission denied", Code: 126})
+	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "entering /x to start in it: permission denied", Code: 126, Why: &guest.Why{}})
 	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Argv: []string{"pwd"}, Cwd: "/x"})
 	var ns *NotStartedError
-	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the program "pwd": entering /x to start in it: permission denied` {
+	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the program "pwd". The engine or the sandbox said: "entering /x to start in it: permission denied"` || ns.ExitCode != 126 {
 		t.Fatalf("%v (%T)", err, err)
+	}
+}
+
+// notStartedReader is the stream of a helper whose engine says, at the first
+// read, that it could not start it, as the Docker driver does.
+type notStartedReader struct{}
+
+func (notStartedReader) Read([]byte) (int, error) {
+	return 0, &engine.NotStarted{Text: strings.TrimSpace(engineWords), Code: 126}
+}
+
+// Words that only an engine writes, from a helper whose engine did not say
+// that it could not start it, are not taken for the engine's: the client
+// gets no words of the sandbox in a message of the daemon, and no size of a
+// frame.
+func TestTheWordsOfAHelperThatTheEngineStartedAreNotShown(t *testing.T) {
+	const forged = "OCI runtime exec failed: \u202ethis came from the sandbox\u009b"
+	ctx := context.Background()
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{})
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(forged)) }
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
+		_, serr := e.m.Stat(ctx, sb.ID, "/etc/hostname")
+		for what, err := range map[string]error{"a command": err, "a file call": serr} {
+			if err == nil || strings.Contains(err.Error(), "came from the sandbox") || strings.Contains(err.Error(), "frame too large") {
+				t.Errorf("%s, kept %v: %v", what, idle == 0, err)
+			}
+		}
+	}
+}
+
+// Words of the sandbox's side in a message are cut short and have no
+// character that acts on a terminal.
+func TestWordsOfTheSandboxAreCutAndHaveNoControlCharacters(t *testing.T) {
+	got := sandboxWords("a\u009b31mb\u202ec\u200bd\x1b[2Je\n\"f\"" + strings.Repeat("x", 500))
+	for _, bad := range []string{"\u009b", "\u202e", "\u200b", "\x1b", "\n"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("%q holds %q", got, bad)
+		}
+	}
+	if n := len([]rune(got)); n > maxSandboxWords+5 || !strings.HasSuffix(got, `..."`) || !strings.HasPrefix(got, `"a 31mbcd [2Je 'f'`) {
+		t.Errorf("%q (%d characters)", got, n)
 	}
 }
