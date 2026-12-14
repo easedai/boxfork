@@ -4,10 +4,14 @@
 # containers. Daemon B does not list, mount or delete a volume of daemon A,
 # and gets the answer for a volume that is not there. Each daemon has a
 # volume of the same name. B does not list, start from or delete a
-# snapshot of A, and a restart of B removes no container of A. A copy of
-# the data directory of A does not list, mount or delete a volume of A; it
-# takes one over only with --adopt-volume, as after a restore. Each check
-# reads what a user sees; docker makes sure of it from the outside.
+# snapshot of A, and a restart of B removes no container of A. A second
+# daemon on the data directory of A does not start. A copy of the data
+# directory of A does not list, mount or delete a volume of A, and
+# --adopt-volume does not take it while A can run; it takes one over with
+# --adopt-volume and :gone, as after a restore, and A then lists it no
+# more. B keeps its mark and its volume after the loss of its state file.
+# Each check reads what a user sees; docker makes sure of it from the
+# outside.
 #
 #   BOXFORK=/usr/local/bin/boxfork bash two-daemons.sh
 #
@@ -88,6 +92,9 @@ up b
 MA="$(mark a)"
 MB="$(mark b)"
 check "each daemon has a mark, and the two marks differ: $MA and $MB" [ -n "$MA" -a -n "$MB" -a "$MA" != "$MB" ]
+got="$(timeout 30 "$BOXFORK" serve --listen "127.0.0.1:$((PORT + 3))" --data-dir "$T/a" 2>&1)"
+has "a second daemon on the data directory of A does not start, and says why" "$got" "another daemon uses the data directory"
+same "and A answers as before" "$(mark a)" "$MA"
 
 echo "== a volume of daemon A, with no sandbox on it"
 bx a mkvolume models >/dev/null
@@ -162,32 +169,62 @@ same "DELETE /v1/volumes/models on the copy: 404 volume_not_found" "$(echo "$got
 got="$(api c POST /v1/sandboxes '{"timeout_seconds":600,"volumes":[{"name":"models","path":"/models"}]}')"
 same "the copy does not mount the volume of A: 404 volume_not_found" "$(echo "$got" | status) $(echo "$got" | body | j 'd["error"]["code"]')" "404 volume_not_found"
 has "the log of the copy names the volume of A" "$(cat "$T/c.log")" "volume=boxfork-vol-$MA-models"
-has "and the flag that takes it over" "$(cat "$T/c.log")" "take_over=\"--adopt-volume boxfork-vol-$MA-models\""
+has "and the flag that takes it over if A is gone for good" "$(cat "$T/c.log")" "take_over=\"--adopt-volume boxfork-vol-$MA-models:gone\""
+up c --adopt-volume "boxfork-vol-$MA-models"
+same "--adopt-volume does not take the volume of A, which can still run" "$(names c)" ""
+has "and the log says whose it is" "$(tail -n 20 "$T/c.log")" "belongs to another daemon"
 s="$(bx a create --timeout 10m --volume models:/models)"
+up c --adopt-volume "boxfork-vol-$MA-models:gone"
+same "with :gone too, while a sandbox of A mounts the volume" "$(names c)" ""
+has "and the log names the mark of A" "$(tail -n 20 "$T/c.log")" "its_mark=$MA"
 same "the volume of A keeps its file" "$(sum a "$s" /models/f)" "$SA"
 bx a kill "$s" >/dev/null
 
 echo "== a restore: A is gone for good, and the copy takes over its volume"
 down a
-up c --adopt-volume "boxfork-vol-$MA-models"
+up c --adopt-volume "boxfork-vol-$MA-models:gone"
 same "the copy lists models" "$(names c)" "models"
 s="$(bx c create --timeout 10m --volume models:/models)"
 same "a sandbox of the copy reads the file of A" "$(sum c "$s" /models/f)" "$SA"
 bx c kill "$s" >/dev/null
 up c
 same "the copy keeps the volume after a start without the flag" "$(names c)" "models"
+has "docker: a claim of the copy holds it" "$(docker volume inspect -f '{{index .Labels "boxfork.daemon"}}' "boxfork-claim-$MA-models" 2>&1)" "$MC"
+up a
+same "A, started again, does not list the volume that the copy took over" "$(names a)" ""
+down a
 down c
 
+echo "== B loses its state file"
+bx b mkvolume kept >/dev/null
+s="$(bx b create --timeout 10m --volume kept:/kept)"
+bx b exec "$s" 'echo data-of-B > /kept/f' >/dev/null
+cb="$(docker ps -aq --no-trunc --filter "label=boxfork.id=$s")"
+down b
+mv "$T/b/state.json" "$T/b-state.json.lost"
+up b
+same "B keeps its mark: the file of the mark is in the data directory" "$(mark b)" "$MB"
+same "B lists its volume" "$(names b)" "kept"
+same "docker: the start left the container of the sandbox that it has no record of" "$(docker ps -aq --no-trunc --filter "id=$cb")" "$cb"
+has "and its log says so" "$(cat "$T/b.log")" "state file has no record of"
+s2="$(bx b create --timeout 10m --volume kept:/kept)"
+same "a new sandbox of B reads the file in the volume" "$(bx b exec "$s2" 'cat /kept/f')" "data-of-B"
+bx b kill "$s2" >/dev/null
+docker rm -f "$cb" >/dev/null
+check "B deletes its volume" bx b rmvolume kept
+
 echo "== end"
+up c
+api c DELETE /v1/volumes/models >/dev/null
+down c
 up a
 api a DELETE "/v1/snapshots/$snap" >/dev/null
-api a DELETE /v1/volumes/models >/dev/null
 for n in a b; do
 	for id in $(api "$n" GET /v1/sandboxes | body | j '" ".join(s["id"] for s in d["sandboxes"])'); do bx "$n" kill "$id" >/dev/null; done
 	down "$n"
 done
 left="$(for m in "$MA" "$MB" "$MC"; do docker ps -aq --filter "label=boxfork.daemon=$m"; docker volume ls -q --filter "label=boxfork.daemon=$m"; done)"
-same "docker: no container and no volume of the three daemons is left" "$left" ""
+same "docker: no container, no volume and no claim of the three daemons is left" "$left" ""
 for m in "$MA" "$MB" "$MC"; do
 	docker ps -aq --filter "label=boxfork.daemon=$m" | xargs -r docker rm -f >/dev/null
 	docker volume ls -q --filter "label=boxfork.daemon=$m" | xargs -r docker volume rm >/dev/null

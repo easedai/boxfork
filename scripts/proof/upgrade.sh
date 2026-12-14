@@ -11,14 +11,16 @@
 # files, a snapshot, a fork, a reset, a wake, a terminal session, a port
 # bridge and a kill. On that engine of one daemon it owns each volume of
 # the earlier build, under its old name, with the same data, also the one
-# that nothing names, and each call works on it. The pool makes its
-# waiting sandbox again, as it does at each change of the build. The
-# earlier build then starts again on what this build made, and finds each
-# sandbox and each volume of the earlier build too. Its state file makes
-# the next start of this build a first start again, this time on an engine
-# that shows a second daemon: this build then owns only the volume that
-# --volume names, its log gives the flag that takes over each other one,
-# and with that flag the volume is its own. Last, the start of each build
+# that nothing names, with a claim on the engine for each, and each call
+# works on it. The pool makes its waiting sandbox again, as it does at each
+# change of the build. The earlier build then starts again on what this
+# build made, finds each sandbox and each volume of the earlier build too,
+# and makes one more volume. Its state file makes the next start of this
+# build a first start again, this time on an engine that shows a second
+# daemon: the file of the mark keeps the mark, so the volumes that this
+# build took over are its own again by their claims, and the new one is
+# not. Its log gives the flag that takes that one over, and with that flag
+# the volume is its own. Last, the start of each build
 # with containers of boxfork that no record has: this build removes none
 # without its own mark, and the earlier build removes each one. Each check
 # reads what a user sees; docker makes sure of the containers and the
@@ -79,8 +81,11 @@ name() { dk inspect -f '{{.Name}}' "$1" | tr -d /; }
 mark() { dk inspect -f '{{index .Config.Labels "boxfork.daemon"}}' "$1"; }
 # all: every container with the label of boxfork, one ID a line, sorted.
 all() { dk ps -aq --no-trunc --filter label=boxfork.managed=true | sort; }
-# vols: every volume with the label of boxfork, by the engine's name.
-vols() { dk volume ls -q --filter label=boxfork.managed=true | sort; }
+# vols: every volume with the label of boxfork, by the engine's name, and
+# claims: the claims of a daemon on volumes that it took over, with the
+# mark of the daemon.
+vols() { dk volume ls -q --filter label=boxfork.managed=true | grep -v '^boxfork-claim-' | sort; }
+claims() { dk volume ls --filter label=boxfork.claim --format '{{.Name}}={{.Label "boxfork.daemon"}}' | sort | tr '\n' ' '; }
 # listed: the volumes that the daemon lists, by name.
 listed() { api GET /v1/volumes | j '" ".join(v["name"] for v in d["volumes"])'; }
 # blob <id> <dir>: writes a file of random data in a volume, and prints its
@@ -151,6 +156,8 @@ same "docker: the sandboxes of clients keep their containers" "$(cid "$a") $(cid
 same "each sandbox is there, in its state" "$(state "$a") $(state "$s") $(state "$p")" "running suspended paused"
 same "on an engine of one daemon, the daemon lists each volume of the earlier build, also the one that nothing names" "$(listed)" "upgrade-data upgrade-models upgrade-sleep upgrade-snap upgrade-spare"
 same "docker: each volume is there, under the name of the earlier build" "$(vols | tr '\n' ' ')" "boxfork-vol-upgrade-data boxfork-vol-upgrade-models boxfork-vol-upgrade-sleep boxfork-vol-upgrade-snap boxfork-vol-upgrade-spare "
+mk="$(bx info --json | j 'd.get("mark")')"
+same "docker: a claim with the mark of the daemon holds each one" "$(claims)" "boxfork-claim-upgrade-data=$mk boxfork-claim-upgrade-models=$mk boxfork-claim-upgrade-sleep=$mk boxfork-claim-upgrade-snap=$mk boxfork-claim-upgrade-spare=$mk "
 same "the data of the volumes of the sandbox that runs and of --volume" "$(sumof "$a" /data) $(sumof "$a" /models)" "$SUM_DATA $SUM_MODELS"
 same "the data of the volume of the sandbox from a snapshot" "$(sumof "$f0" /snap)" "$SUM_SNAP"
 same "docker: the volume that nothing names keeps its data" "$(dk run --rm -v boxfork-vol-upgrade-spare:/spare "$IMAGE" sh -c 'sha256sum /spare/blob | cut -c1-64')" "$SUM_SPARE"
@@ -163,7 +170,6 @@ bx kill "$v1" "$f0" >/dev/null
 check "a volume of the earlier build is deleted when no sandbox has it" bx rmvolume upgrade-snap
 check "docker: it is gone" sh -c '! docker volume inspect boxfork-vol-upgrade-snap'
 check "a new volume is made" bx mkvolume upgrade-new
-mk="$(bx info --json | j 'd.get("mark")')"
 same "docker: the engine's name of a new volume holds the mark of the daemon, and so does its label" "$(dk volume inspect -f '{{.Name}} {{index .Labels "boxfork.daemon"}}' "boxfork-vol-$mk-upgrade-new")" "boxfork-vol-$mk-upgrade-new $mk"
 check "and deleted" bx rmvolume upgrade-new
 v1="$(api POST /v1/sandboxes '{"timeout_seconds":600,"volumes":[{"name":"upgrade-spare","path":"/spare"}]}' | j 'd.get("id", "")')"
@@ -236,7 +242,11 @@ same "docker: the start removed no container" "$(all | tr '\n' ' ')" "$(tr '\n' 
 same "each sandbox runs commands in its container" "$(bx exec "$a" 'cat /root/mark') $(bx exec "$s" 'cat /root/mark') $(bx exec "$p" 'cat /root/mark') $(bx exec "$nw" 'echo new')" "root-file suspended-file paused-file new"
 same "the earlier build lists the volumes of the earlier build that remain" "$(listed)" "upgrade-data upgrade-models upgrade-sleep"
 same "with their data" "$(sumof "$a" /data) $(sumof "$s" /sleep) $(sumof "$a" /models)" "$SUM_DATA $SUM_SLEEP $SUM_MODELS"
-bx kill "$a" "$s" "$p" "$nw" >/dev/null
+# A volume that the earlier build makes now, which no sandbox uses.
+api POST /v1/volumes '{"name":"upgrade-later"}' >/dev/null
+w0="$(api POST /v1/sandboxes '{"timeout_seconds":600,"volumes":[{"name":"upgrade-later","path":"/later"}]}' | j 'd.get("id", "")')"
+SUM_LATER="$(blob "$w0" /later)"
+bx kill "$a" "$s" "$p" "$nw" "$w0" >/dev/null
 same "a kill removes each one and its container" "$(all)" ""
 
 echo "== 4. a start with containers of boxfork that no record has"
@@ -247,14 +257,15 @@ db="$(start boxfork-db '')"
 other="$(start boxfork-another '--label boxfork.managed=true --label boxfork.id=sbx_another --label boxfork.daemon=another')"
 earlier="$(start boxfork-sbx_earlier '--label boxfork.managed=true --label boxfork.id=sbx_earlier')"
 restart "$NEW $DEFAULTS"
-same "on an engine with a second daemon, the daemon lists only the volume that --volume names" "$(listed)" "upgrade-models"
+same "the file of the mark keeps the mark of the daemon over the downgrade" "$(bx info --json | j 'd.get("mark")')" "$mk"
+same "so the volumes that it took over before are its own again, by their claims, and the new one of the earlier build is not" "$(listed)" "upgrade-data upgrade-models upgrade-sleep"
 has "the log says what shows the second daemon" "$($LOGS 2>&1)" "the engine shows a second daemon"
-has "and gives the flag that takes over a volume that nothing names" "$($LOGS 2>&1)" 'take_over="--adopt-volume boxfork-vol-upgrade-data"'
-same "a request for that volume gets 404" "$(api DELETE /v1/volumes/upgrade-data | j 'd["error"]["code"]')" "volume_not_found"
-restart "$NEW $DEFAULTS --adopt-volume boxfork-vol-upgrade-data"
-same "with --adopt-volume the daemon lists it" "$(listed)" "upgrade-data upgrade-models"
-v1="$(api POST /v1/sandboxes '{"timeout_seconds":600,"volumes":[{"name":"upgrade-data","path":"/v1"}]}' | j 'd.get("id", "")')"
-same "a sandbox mounts it, with its data" "$(sumof "$v1" /v1)" "$SUM_DATA"
+has "and gives the flag that takes over the volume that nothing names" "$($LOGS 2>&1)" 'take_over="--adopt-volume boxfork-vol-upgrade-later"'
+same "a request for that volume gets 404" "$(api DELETE /v1/volumes/upgrade-later | j 'd["error"]["code"]')" "volume_not_found"
+restart "$NEW $DEFAULTS --adopt-volume boxfork-vol-upgrade-later"
+same "with --adopt-volume the daemon lists it" "$(listed)" "upgrade-data upgrade-later upgrade-models upgrade-sleep"
+v1="$(api POST /v1/sandboxes '{"timeout_seconds":600,"volumes":[{"name":"upgrade-later","path":"/v1"}]}' | j 'd.get("id", "")')"
+same "a sandbox mounts it, with its data" "$(sumof "$v1" /v1)" "$SUM_LATER"
 bx kill "$v1" >/dev/null
 restart "$NEW $DEFAULTS"
 check "this build leaves a container with only a name of boxfork" [ -n "$(dk ps -q --filter "id=$db")" ]
@@ -270,9 +281,7 @@ echo "== end"
 for snapid in $(api GET /v1/snapshots | j '" ".join(s["id"] for s in d["snapshots"])'); do api DELETE "/v1/snapshots/$snapid" >/dev/null; done
 check "no sandbox is left" [ "$(api GET /v1/sandboxes | j 'len(d["sandboxes"])')" = 0 ]
 same "no container of boxfork is left" "$(all)" ""
-# The volumes of the earlier build that remain: removed by hand, whichever
-# daemon owns them now.
-for v in upgrade-models upgrade-data upgrade-sleep; do dk volume rm "boxfork-vol-$v" >/dev/null; done
-same "no volume of boxfork is left" "$(vols)" ""
+for v in upgrade-data upgrade-later upgrade-models upgrade-sleep; do api DELETE "/v1/volumes/$v" >/dev/null; done
+same "the daemon deletes the volumes that it took over, and their claims go with them" "$(vols)$(claims)" ""
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ] || exit 1
