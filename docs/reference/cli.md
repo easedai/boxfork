@@ -870,17 +870,21 @@ Bash itself ends its stopped jobs when you type `exit` two times.
 Nothing else in the sandbox gets a signal from the end of a session.
 
 After the client went away, the terminal is dead, as on Linux: a program that reads it reads its end.
-A line that you typed and did not send with `Enter` never reaches the program.
+A line that you typed and did not send with `Enter` never reaches the program, and no byte reaches it after the hangup.
 Thus a shell that ignores `SIGHUP` ends too.
 So does a nested shell under `su`, or under a program that passes `SIGHUP` on to nobody.
-On Docker that takes 2 seconds at most, and on Kubernetes 4 seconds.
+That takes 2 seconds at most.
 
-On Kubernetes, gVisor gives no end to a program that waits for a key, so such a program is ended with `SIGKILL`.
-That is a program that ignores `SIGHUP` and set its terminal to a mode that is not canonical, as readline and an editor do.
-Any other program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux, until it ends or until the sandbox ends.
+On Kubernetes, gVisor gives no end of the input to a program. Thus the program of the session, the program in the foreground, and each process between them get `SIGKILL` 2 seconds after the hangup.
+On Linux such a program reads the end of its input, and decides what it does. A program that ignores `SIGHUP` thus does not stay there.
+A job in the background stays. On Kubernetes, a job in the background that reads the terminal after the hangup waits until the sandbox ends.
+
+On Docker and in the process isolation mode, a program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux.
+It runs until it ends or until the sandbox ends.
 
 `Ctrl-Z` stops a job of a shell, and the shell gives you `jobs`, `fg` and `bg`.
 A program that the session starts in place of a shell, as `boxfork shell <sandbox> -- python3`, does not stay stopped: no shell is there to continue it.
+Under gVisor, this is not true for a child of a program that catches `SIGTSTP` itself: the child stays stopped.
 A process that somebody stopped with `SIGSTOP` before stays stopped.
 
 A program that you start in the background of a shell thus runs on after `exit`, as on Linux.

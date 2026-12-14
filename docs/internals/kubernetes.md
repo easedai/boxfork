@@ -360,12 +360,10 @@ The helper in [internal/guest/session.go](../../internal/guest/session.go) thus 
    This holds also while output waits for the engine, and while a write to the input of the program waits.
 
    A program on a terminal gets the hangup of a terminal instead (decision 45). It and its foreground get `SIGHUP` and then `SIGCONT`.
-   The helper waits for the program for a maximum of 2 seconds, and then ends with the code 129.
-   Before it ends, it gives the end of the input to a program that reads the terminal in canonical mode.
+   No input reaches the terminal from the start of the hangup, and the helper types nothing into it.
+   After 2 seconds, what is left of the program, the foreground and the processes between them gets `SIGKILL`. Then the helper ends with the code 129.
 
-   A program that was in the foreground at the hangup, or waits for it, can get `SIGKILL`.
-   It gets it when it is still there in a mode that is not canonical.
-   A job that left the session of the terminal, or that ignores `SIGHUP`, stays, as on Linux.
+   A job in the background stays, as on Linux.
 2. **No frame for four beats.** The engine sends `FrameBeat` each 15 seconds, and the spec gives that period in `beat_ms`.
    The constant is `DefaultSessionBeat`, and the setting `SessionBeat` of the engine. A helper that waits for a frame and gets none for four periods, 60 seconds, ends as in rule 1.
    The time for which the helper waits for the program to take its input does not count.

@@ -2398,15 +2398,13 @@ The job under `nohup` stayed in each case.
 - On Kubernetes, `guest session` keeps the same rules for the terminal that it gives its program. Its second image is `guest session term`.
   It holds the far end of the terminal. Its output ends with the program, as in the process mode.
 
-  At a hangup it waits for the program for 2 seconds at most, and then ends, which closes the far end.
-  The terminal of gVisor ends no read when its far end closes, and it has no line kill character. Thus the helper first ends the input of the terminal:
-  - In canonical mode, it drops what the terminal holds for the program, as a hangup of Linux drops it. The request is `TCSETSF` on the end that the program has.
-    Then it types the end-of-file character two times, in two writes. A program that reads the terminal reads its end.
-  - The hangup records the group in the foreground, and each process of the session that is a parent of it, as a nested shell is.
+  The helper never writes into the terminal a byte that the client did not send, and never changes the settings of the terminal. At a hangup:
+  - From the start of the hangup, no byte of input reaches the terminal. The relay drops what comes, and a write that waits for the terminal ends.
+  - The program and the group in the foreground get `SIGHUP` and then `SIGCONT`.
+  - The hangup records the program, the group in the foreground, and each process of the session between them, as a nested shell.
     On gVisor the foreground is 0 once the leader of the session ended, so the record comes from the hangup.
-  - The helper gives the end again while one of them is there, four times 400 ms apart at most.
-  - One of them that is still there in a mode that is not canonical waits for a key, as readline and an editor do.
-    It and the leader of the session get `SIGKILL`. On Linux such a program reads the end and ends. On gVisor no end reaches it without a key.
+  - After 2 seconds, what is left of that record gets `SIGKILL`. A job in the background is not in the record, and stays.
+  - The helper ends only after that, also when the program ended at the hangup.
 - The mark of a session on a terminal starts with `tty_`, for example `BOXFORK_SESSION=tty_abc`.
   `guest hangup` sends `SIGHUP` to the leader of the helper with that mark, and to no other process.
 - A session without a terminal and a port bridge keep decision 24: each process with the mark gets `SIGHUP`.
@@ -2445,7 +2443,7 @@ Each case ran 20 times or more on each engine after the change:
   No line was lost on Docker with gVisor, at the trusted level, in the process mode and on Kubernetes with gVisor.
   Before, the pause lost 83 lines and the last line at one of the 21 sizes in the process mode. The tests of a slow reader lost 85 to 182 lines.
 - On Kubernetes, `cat` that ignores `SIGHUP` held only the line that was sent, in 20 of 20 runs. `dash` did not run the line in 20 runs.
-  A program in raw mode got no byte in 20 runs, and it was ended.
+  A program in raw mode got no byte in 20 runs, and it was ended. A third review then found the defects of the next table in that end of the input.
 - `Ctrl-Z` left the process that `SIGSTOP` held stopped in 20 of 20 runs, on Docker with gVisor and on Kubernetes. Before, it ran on in 7 of 7 runs.
 
 **Reason.**
@@ -2470,14 +2468,14 @@ Each case ran 20 times or more on each engine after the change:
 - **The process mode needs no leader.** Its kernel keeps the rules for a terminal whose far end the daemon holds. The kill at the close was the defect.
 - **What the output holds at the end, and no count of the kernel.** `TIOCINQ` on the far end of a terminal gave 4095 bytes at most.
   A terminal of Linux holds 20480 bytes, and a terminal of gVisor 135167. A program that ended cannot write more, so a read until the output is empty takes all of it.
-- **A drop of the input, not a key.** The terminal of gVisor has no line kill character, so `Ctrl-U` reached the program as a byte.
-  `TCSETSF` on the end that the program has drops a half-typed line on runsc release-20261130.0 and on Linux.
-  In canonical mode the end-of-file character is then the end of a read, and no byte.
-  Two such characters in one write woke no read on runsc, so the helper writes them one at a time.
-- **`SIGKILL` for a program that waits for a key.** A program in a mode that is not canonical gets the end-of-file character as a key: `Ctrl-D`, or a byte in raw mode.
-  A switch of the terminal to canonical mode gave a read of Python its end on runsc. Readline waits on `poll` first, and no end in canonical mode woke it.
+- **No byte and no setting from the helper.** Three reviews each found a way in which a key or a setting of the helper hurt a program.
+  The helper typed `Ctrl-U` and `Ctrl-D`, and the terminal of gVisor has no line kill character. It then dropped the input and typed the end in canonical mode.
+  A paste on its way filled the terminal again after the drop, and its last line ran. The end-of-file character reached a program in raw mode as a byte, and `TCSETSF` set back a mode that a program had set.
+- **`SIGKILL` after 2 seconds on gVisor.** The terminal of gVisor ends no read when its far end closes. Readline waits on `poll`, and no end without a byte wakes it.
+  Thus no end of the input reaches a program that waits there, and only a kill ends it.
 - **The pending stop signal as the record of a stop that came before.** A stopped process takes no signal, so the stop signal of the terminal waits in it.
   A process that the signal stopped took it. `/proc/<pid>/status` gives both, on Docker too, where the helper passes no input.
+  The program whose stop `waitid` gave is continued also when the signal waits on it again: a second `Ctrl-Z` in one moment does that.
 
 **Other choices.**
 
@@ -2485,9 +2483,7 @@ Each case ran 20 times or more on each engine after the change:
 - `vhangup` or `TIOCVHANGUP` in the sandbox. Not selected: they need `CAP_SYS_TTY_CONFIG` or `CAP_SYS_ADMIN`, which a sandbox does not have.
 - A command of the daemon that signals the foreground after the program ended. Not selected: see the reason above.
 - The terminal of the helper on Docker, as on Kubernetes. Not selected: the helper then carries the bytes that the engine carries (decision 24).
-- `SIGKILL` of what is left of the foreground and the leader in each mode. Not selected: in canonical mode the end works on runsc.
-  A program that ignores `SIGHUP` and does not read then runs on, as on Linux.
-- The end-of-file character in the mode that the program set. Not selected: a program in raw mode got it as a byte, and readline as `Ctrl-D`.
+- The end of the input, typed by the helper: `Ctrl-U` and `Ctrl-D`, then a drop and the end-of-file character in canonical mode. Not selected: see the reason above.
 - A record of the input that holds the suspend character of the terminal. Not selected: on Docker the helper passes no input.
 
 **Cost.**
@@ -2499,10 +2495,11 @@ Each case ran 20 times or more on each engine after the change:
   One that reads its terminal reads its end, on Docker 2 seconds after the hangup at the latest.
 - A program of a session on Docker that a stop signal of the terminal stopped runs on at once. On Linux the stop does not take place at all.
 - After its program ended, a session takes 300 ms and 4 MiB at most of the output of a job that writes on. The rest of what the job writes is cut.
-- On Kubernetes, a program that the hangup found in the foreground, or that waits for it, can get `SIGKILL`.
-  It gets it if it is still there in a mode that is not canonical, also when it ignores `SIGHUP` and does not read.
-  Linux lets such a program run, and ends only its read.
-- On Kubernetes, a program in canonical mode that ignores `SIGHUP` gets the end two times for each round. A program that reads the terminal more often after the end then waits until the sandbox ends. Linux gives the end to each read.
+- On Kubernetes, under gVisor, the program, the foreground and each process between them that ignores the hangup get `SIGKILL` after 2 seconds.
+  Linux gives such a program the end of its input, and the program decides what it does.
+- On Kubernetes, a job in the background that reads the terminal after the hangup waits until the sandbox ends. Linux gives it the end of its input.
+- A `SIGSTOP` that comes in the same moment as a `Ctrl-Z` is undone by the `SIGCONT` of the helper. Linux keeps such a process stopped.
+- Under gVisor, a child of a program that catches `SIGTSTP` stays stopped after `Ctrl-Z`. The helper sees only the stop of the program.
 - The helper reads `/proc` and then signals each process. Between the two, a process can end and its number can go to a new process.
   The review measured about 7 µs for each process that `/proc` lists: 1.6 ms with 223 processes, and about 30 ms with 4096.
   A sandbox cannot make `pid_max` smaller. In 210 rounds with `pid_max` 340 and a loop of forks, no signal went astray.

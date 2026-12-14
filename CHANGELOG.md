@@ -164,7 +164,8 @@ These changes are planned for release 0.5.0.
   So does a shell that ignores `SIGHUP`.
   `Ctrl-Z` no longer stops for good a program that a session starts in place of a shell. A process that `SIGSTOP` stopped stays stopped.
   A line that you typed and did not send never reaches the program when the client goes away.
-  On Kubernetes, a program that ignores `SIGHUP` and waits for a key gets `SIGKILL`: gVisor gives it no end of its input.
+
+  On Kubernetes, gVisor gives no end of the input. Thus what is left of the program and its foreground 2 seconds after the hangup gets `SIGKILL`.
 
   On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
   A sandbox that an earlier release made keeps the end of before.
