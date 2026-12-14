@@ -566,6 +566,7 @@ The exit status of `boxfork run`:
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
+| The program, or the directory that it starts in, is not in the sandbox, or the sandbox could not start a process | 1 | `boxfork:` and what is not there, then `boxfork: the program never started, so nothing of this run is left here`. The run removes the sandbox. |
 | The program is not on the `PATH` of a sandbox of the process isolation mode | 1 | `boxfork:`, the program, and what to install in the container |
 
 #### A run in the process isolation mode
@@ -697,7 +698,7 @@ The exit status of `boxfork exec`:
 | The time limit killed the command | 124 | `boxfork: the command was killed when its timeout ran out` |
 | A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
 | You stopped `boxfork exec` with a signal | 1 | `boxfork: boxfork exec was asked to stop; the daemon ends the command in the sandbox, with what it started` |
-| The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
+| The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason, for example `the program "make" is not in the sandbox` or `the directory "/src" is not in the sandbox` |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
 
 A command runs until it ends, until `--timeout`, or until its sandbox ends. The output of the command has no effect on these limits, and the CLI sets no time limit of its own.
@@ -821,6 +822,7 @@ The exit status of `boxfork shell`:
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request | 1 | `boxfork:` and the error |
+| The program, or the directory that it starts in, is not in the sandbox, or the sandbox could not start a process | 1 | `boxfork: the program "make" is not in the sandbox` and the image, `boxfork: the directory ... is not in the sandbox`, or `boxfork: the sandbox could not start ...` and the reason. Nothing goes to the standard output. |
 | A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
 | A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
 | The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |

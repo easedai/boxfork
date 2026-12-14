@@ -251,6 +251,26 @@ The header has 5 bytes.
 | 1 to 4 | The length of the payload in bytes |
 | 5 and up | The payload |
 
+### The first check of a stream
+
+Each frame type is less than `0x20`, a control character.
+The answer of `fs` starts with `{`.
+When the engine cannot start the helper, the engine writes its own words in the place of the output of the helper.
+Docker writes `OCI runtime exec failed: ...` and then closes the stream.
+Thus each reader of a stream of the helper examines the first byte before it reads the first frame or the answer:
+
+- `NotFrames` is the check for a stream of frames: `Manager.Exec`, `Manager.Run` and `openKept` use it.
+- `NotAnAnswer` is the check for the answer of `fs`.
+
+When the first byte cannot start a frame or an answer, and the stream ends in 4 KiB, the reader keeps the words.
+The daemon then gives the error `not_started`: "the sandbox could not start a process", with the words.
+It does not read a length from four letters of the words.
+Text that does not end in 4 KiB stays with the reader, which gives its usual error.
+
+Sometimes the helper ends before its first frame or its answer, and writes a reason on its error output.
+The daemon then gives the same error, with the first line of that reason.
+In the process isolation mode, a sandbox at its limit of processes starts the helper, but the helper gets no thread.
+
 ### Multiplexed frames
 
 The mode `serve` uses multiplexed frames.
@@ -579,7 +599,9 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"7"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"9"`.
+Version 9 examines the directory of a command before it starts the command, and gives `missing` in `FrameExit`.
+A helper of an earlier build gives "fork/exec /bin/bash: no such file or directory" for a directory that is not there.
 Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
 On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
 Version 7 also reads the mark of `hangup` from its input.
@@ -642,7 +664,8 @@ A change must keep these rules.
 
 | Failure | What the helper does | What the daemon does |
 |---|---|---|
-| The command does not start | `FrameExit`, exit code 127, `error` | It gives the result to the client. |
+| The command does not start | `FrameExit`, exit code 127, `error`, and `missing` when the program or the directory is not there | It gives the result to the client. For `missing`, the error is "the program ... is not in the sandbox" with the image, or "the directory ... is not in the sandbox". |
+| The engine cannot start the helper | Nothing: the helper does not run | The first check finds the words of the engine. The client gets `not_started`. |
 | The spec is bad JSON | `FrameExit`, exit code 127, `error` | It gives the result to the client. |
 | The first frame of `run` is not `FrameSpec` | `FrameExit`, exit code 127, `error` | It gives the result to the client. |
 | A `FrameSpec` in `serve` has a number in use | It drops the frame | It does not send such a frame: `cmdConn.run` selects a free number. |
@@ -721,6 +744,8 @@ They do not run the two embedded programs.
 - The check at creation, which runs the `gpus` mode, passed for the GPU sandboxes on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)). The record does not show the answer of the mode.
 - No code of the daemon calls the `dial` mode. Only its unit test runs it.
 - The times on this page come from the test machine. See [performance.md](../performance.md).
+- The first check of a stream ran against the words of Docker 29, with a plain container at its limit of processes. The tests use a stand-in.
+  Other engines can write other words. Words that start with a control character can pass the check.
 
 ## Limits
 

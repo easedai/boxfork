@@ -174,6 +174,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it, or the daemon cannot reset it. The message tells you what to change. A sandbox of another isolation than the daemon has now is an example. | Yes. The sandbox stays as it was: suspended with its files, or in its container. | Do what the message says, for example make the volume again, or start the daemon with the isolation of the sandbox. Or kill the sandbox. |
 | `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
+| `not_started` | 409 | The sandbox could not start the program or the helper: the program is not in the sandbox, the directory is not in the sandbox, or the engine could not start a process. The message tells you which. | Yes. Nothing of the program started. | Install the program, make the directory, or end processes of the sandbox. |
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
@@ -620,6 +621,7 @@ Status codes:
 | 409 | `sandbox_reset` | A reset of the sandbox stopped the command. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
+| 409 | `not_started` | The engine could not start the helper that runs the command. For example, the sandbox is at its limit of processes. Nothing of the command started. |
 | 502 | `gpu_check_failed` | The new container failed its GPU check. The sandbox stays suspended, with its files. |
 
 #### The answer without a stream
@@ -633,7 +635,7 @@ The daemon waits until the command ends. Then it answers with these fields:
 | `exit_code` | integer | The exit code of the command. For a command that a signal ended, 128 plus the number of the signal. 127 if the helper cannot start the command. |
 | `signal` | string | The signal that ended the command, for example `SIGKILL`. Absent when no signal ended it. |
 | `timed_out` | boolean | `true` if the time limit ended the command. Absent when `false`. |
-| `error` | string | The reason why the helper cannot start the command. Absent when the command started. |
+| `error` | string | The reason why the helper cannot start the command. Absent when the command started. A program that is not in the sandbox gives `the program "<name>" is not in the sandbox` and the image. A directory in `cwd` that is not in the sandbox gives `the directory "<path>" is not in the sandbox`. |
 | `truncated` | boolean | `true` if an output was longer than the limit. Absent when `false`. |
 
 The daemon keeps the first 4 MiB of `stdout` and the first 4 MiB of `stderr`. It drops the remainder and sets `truncated`.
@@ -944,6 +946,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
+| 409 | `not_started` | The program in `argv`, or the directory in `cwd`, is not in the sandbox, or the engine could not start a process. The message tells you which. No session opened. On Kubernetes the session opens, and the helper writes the reason on the error output of the session. |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 502 | `gpu_check_failed` | The sandbox was suspended, and the new container failed its GPU check. The sandbox stays suspended, with its files. |
@@ -1112,6 +1115,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
 | 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. On Kubernetes, also a helper before the session command. Create the sandbox again, or make it again from a snapshot of it. |
+| 409 | `not_started` | The engine could not start the helper that carries the connection. For example, the sandbox is at its limit of processes. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
@@ -2156,3 +2160,5 @@ The CLI and the SDKs speak HTTP/1.1.
 - No run carried a terminal session or a port bridge through a control service to the API service of a Kubernetes cluster yet.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The client then reads the end after TCP keep-alive finds it. A probe on Linux lost no reset.
 - A device on the way can end a connection with an ordinary end, and not with a reset. The client of a bridge then reads an ordinary end.
+- The code `not_started` for a session ran on Docker 29 with gVisor and with a plain container, and in the process isolation mode. The daemon takes an exec of Docker as not started when the engine gives no process ID and a status of 126 or more. Nobody ran this on Podman.
+- On Kubernetes a session whose program is not there still opens. The helper writes the reason on the error output of the session, and the status is 127. No test on a cluster ran this.

@@ -625,6 +625,8 @@ These are the facts that the script shows:
 - A command and a session start in `/`, in `/tmp` and in a volume.
   Neither starts in the folder of another sandbox at the mode 0777.
   `boxfork cp` copies a volume from the path of its mount, which is a link that the daemon made.
+- A session or a command whose program or directory is not there says which, with no words of the launcher.
+  A command in a sandbox at its limit of processes gets the message "the sandbox could not start a process", and no size of a frame.
 - The seccomp filter refuses `ptrace` and `io_uring`. A fork, a thread, `subprocess` and `posix_spawn` work, and `clone3` gets `ENOSYS`.
 - The filter refuses the sockets of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`, each with the answer of the kernel.
 - The report of the daemon about the ports is honest in both directions.
@@ -857,6 +859,7 @@ It also makes sure that five pages of the site answer with 200.
 |---|---|
 | Create | `journey.sh` 1: `create` prints an id, `ls` lists it, a container has its label. `mcp_e2e.py`: `sandbox_create`. |
 | Run a command | `journey.sh` 1: the output and the exit status. `mcp_e2e.py` and `toolkit_e2e.py`: the output and the exit code reach the agent. |
+| A program or a directory that is not there | `journey.sh` 6a: a session, a command and a run say which with `boxfork:` on the error output, give the status 1, and write none of the words of the runtime. The run leaves no sandbox. `process.sh` 12a: the same in the process isolation mode, and a command in a sandbox at its limit of processes gets the message "the sandbox could not start a process". |
 | Stream the output | `journey.sh` 2: the first line arrives before the command ends. `reset.sh`: a streamed command gets the news of a reset. |
 | Names resolve | `journey.sh` 1a: `getent hosts example.com` in a sandbox prints an address. A sandbox without a network prints none, keeps the resolver file of the engine, and gets no warning in the log. A failure prints the name servers of the sandbox, a connection by address, the two resolver files of the machine and the lines of the log about names. |
 | Files | `journey.sh` 3: a binary file of 1 MiB goes in and out the same, through the CLI and the SDK. `mcp_e2e.py`: write and read. |
