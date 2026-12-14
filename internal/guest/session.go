@@ -82,6 +82,14 @@ const (
 	sessionEndWait = 5 * time.Second
 )
 
+// endRounds is how many times at most the helper gives the end of the
+// input to a dead terminal whose foreground a group still holds, endRound
+// apart: see endAll.
+const (
+	endRounds = 4
+	endRound  = 400 * time.Millisecond
+)
+
 // sessionSpecEnv carries the spec into the second image of the helper: see
 // runSession.
 const sessionSpecEnv = "BOXFORK_SESSION_SPEC"
@@ -417,23 +425,34 @@ func (l *sessionLink) endAll(prog *sessionProg) {
 		case <-prog.ended:
 		case <-time.After(leaderWait):
 		}
-		// The terminal is dead from here, as on Linux. Linux ends a read of
-		// a terminal whose far end closed, and the terminal of gVisor ends
-		// only a read that waited at the close: a program that reads it later,
-		// such as a nested shell whose job the hangup ended, or one that
-		// ignores SIGHUP, would wait for good. See endTypedInput. Not before
-		// the program ended or the bound passed: a shell that read the end
-		// before its SIGHUP would end without passing SIGHUP to its jobs.
-		endTypedInput(prog.term, prog.replica)
-		// A program of its own that still runs gets a moment to read the end
-		// before the end of the helper closes the terminal: Linux drops what
-		// a terminal holds when its far end closes.
-		select {
-		case <-prog.ended:
-		case <-time.After(drainGrace):
+		// The terminal is dead from here, as on Linux, where each read of a
+		// terminal whose far end closed gives the end. The terminal of gVisor
+		// ends no read when its far end closes: a program that reads it, such
+		// as a nested shell whose job the hangup ended, or one that ignores
+		// SIGHUP, would wait for good. See endTypedInput. Not before the
+		// program ended or the bound passed: a shell that read the end before
+		// its SIGHUP would end without passing SIGHUP to its jobs.
+		//
+		// A nested shell can still be busy with its job when the program
+		// ends: it then reads later, or sets its own mode of the terminal
+		// again. So the end comes again while a group of the session holds
+		// the foreground, endRounds times at most.
+		canonical, left := true, true
+		for round := 0; round < endRounds && left; round++ {
+			canonical = endTypedInput(prog.term, prog.replica)
+			time.Sleep(endRound)
+			left = prog.lead.foregroundLeft()
 		}
-		// A program that ignores SIGHUP and does not read its terminal keeps
-		// running, as on Linux. The timeout of the sandbox ends it.
+		// A program that holds the foreground in a mode that is not
+		// canonical still waits for a key that never comes: a nested shell
+		// under readline, or one that ignores SIGHUP. On Linux its read
+		// gives the end, and it ends. No end reaches it here without a key,
+		// so it and the leader are ended (decision 45). A program in
+		// canonical mode that ignores SIGHUP and does not read its terminal
+		// keeps running, as on Linux. The timeout of the sandbox ends it.
+		if left && !canonical {
+			prog.lead.endForeground(prog.proc)
+		}
 		os.Exit(128 + int(syscall.SIGHUP))
 	}
 	signalSession(prog, l.mark, syscall.SIGHUP)

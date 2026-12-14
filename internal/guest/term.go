@@ -254,6 +254,32 @@ func (l *termLeader) hangUp(leader *os.Process) {
 	}
 }
 
+// foregroundLeft says whether a group that is alive holds the foreground
+// of the terminal.
+func (l *termLeader) foregroundLeft() bool {
+	t, _ := l.terminal()
+	procs, err := procTable(t.dir)
+	if err != nil {
+		return false
+	}
+	return len(foreground(procs, t)) > 0
+}
+
+// endForeground ends the leader of the terminal and the processes of the
+// group in its foreground with SIGKILL, each through a process that is
+// alive and on the terminal at this moment.
+func (l *termLeader) endForeground(leader *os.Process) {
+	t, _ := l.terminal()
+	leader.Signal(syscall.SIGKILL)
+	procs, err := procTable(t.dir)
+	if err != nil {
+		return
+	}
+	for _, pid := range foreground(procs, t) {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
 // leaderGone sends what the groups of the terminal get when the leader of
 // its session ends: SIGHUP to the group in the foreground, and SIGHUP and
 // then SIGCONT to each orphaned group with a stopped process.

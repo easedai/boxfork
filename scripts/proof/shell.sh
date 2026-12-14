@@ -320,8 +320,11 @@ terminal_rules() {
 	fi
 	if pty unsent_raw "$tr_sb"; then
 		sleep 12
-		same "a program in raw mode that ignores SIGHUP gets no byte that was not typed" \
-			"$(bx exec "$tr_sb" 'cat $HOME/unsent-raw' | tr -d ' \n')" end
+		# It reads the end and writes "end", or on Kubernetes it is ended
+		# (decision 45), and writes nothing.
+		tr_raw="$(bx exec "$tr_sb" 'cat $HOME/unsent-raw 2>/dev/null' | tr -d ' \n')"
+		check "a program in raw mode that ignores SIGHUP gets no byte that was not typed ($tr_raw)" test "$tr_raw" = end -o -z "$tr_raw"
+		check "and it does not wait for good" until_true 50 tr_none unsent-raw
 	else
 		bad "a program in raw mode could not lose its client"
 	fi

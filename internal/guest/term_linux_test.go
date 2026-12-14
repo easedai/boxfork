@@ -270,24 +270,46 @@ func stateOf(pid int) byte {
 }
 
 // On Kubernetes the helper holds the far end of the terminal. When its
-// engine goes away, a program in raw mode that ignores SIGHUP and reads its
-// terminal gets no byte that the person did not type: the helper gave such
-// a program Ctrl-U and Ctrl-D as keys. Linux ends a read that waits when the
-// far end closes; that it ends under gVisor too, shell.sh proves on
-// Kubernetes.
-func TestARawReaderGetsNoByteWhenTheEngineGoesAway(t *testing.T) {
+// engine goes away, a program in raw mode that ignores SIGHUP and still
+// holds the foreground is ended, and it gets no byte that the person did
+// not type. The terminal of gVisor gives no end to such a program without
+// a key, and the helper gave it Ctrl-U and Ctrl-D as keys. Linux ends its
+// read, and such a program then ends.
+func TestARawReaderIsEndedWithNoByteWhenTheEngineGoesAway(t *testing.T) {
+	dir := t.TempDir()
+	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; echo $$ >` + pidFile + `; stty raw -echo; echo up >` + log + `; c=$(dd bs=1 count=2 2>/dev/null | od -An -c); echo "got:$c." >>` + log + `; sleep 3`},
+		Env:  map[string]string{SessionMark: TermMark + "raw"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	waitFor(t, log, "up", 5*time.Second)
+	pid := pidIn(t, pidFile)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	if st := stateOf(pid); st != 0 && st != 'Z' {
+		t.Fatalf("the program in raw mode is in state %q when the helper ended, want it ended", st)
+	}
+	if got, _ := os.ReadFile(log); strings.Contains(string(got), "got:") && !strings.Contains(string(got), "got:.") {
+		t.Fatalf("the program read %q, want no byte", got)
+	}
+}
+
+// A program in canonical mode that ignores SIGHUP and does not read its
+// terminal runs on after the end of its session, as on Linux: the helper
+// ends only a program that waits for a key.
+func TestAProgramThatIgnoresTheHangUpAndDoesNotReadRunsOn(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; stty raw -echo; echo up >` + log + `; c=$(dd bs=1 count=2 2>/dev/null | od -An -c); echo "got:$c." >>` + log},
-		Env:  map[string]string{SessionMark: TermMark + "raw"},
+		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; sleep 6; echo after >>` + log},
+		Env:  map[string]string{SessionMark: TermMark + "sleeper"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
 	waitFor(t, log, "up", 5*time.Second)
 	d.in.Close()
 	d.waitEnd(sessionEndWait)
-	if got := waitFor(t, log, "got:", 5*time.Second); !strings.Contains(got, "got:.") {
-		t.Fatalf("the program read %q, want no byte", got)
-	}
+	waitFor(t, log, "after", 8*time.Second)
 }
 
 // A line that the person typed and did not send never reaches the program
