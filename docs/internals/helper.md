@@ -126,6 +126,7 @@ With a mode that it does not know, it writes `guest: unknown command "<mode>"` a
 | `dial` | A port, or `host:port` | Bytes for the TCP connection | One line, `OK` or `ERR <reason>`, then bytes from the TCP connection | None in this tree |
 | `bridge` | A port, from 1 to 65535 | Bytes for the connection to that port | One line, `OK` or `ERR <reason>`, then bytes from that connection | `Manager.Bridge` |
 | `session` | none | One frame `FrameSpec` with a JSON `SessionSpec`: argv, environment, folder, size of a terminal. Then plain frames | The line `BOXFORK-SESSION-READY`, the line `BOXFORK-SESSION-START`, then plain frames | `ExecTTY` and `ExecPipes` of the Kubernetes engine, [session.go](../../operator/internal/kubeengine/session.go) |
+| `term` | `--`, then the program and its arguments | The terminal of the exec, on descriptor 0 | Nothing of its own: the program draws on the terminal. The exit status of the program | `Manager.Shell`, for a session on a terminal on Docker |
 | `hangup` | none, or the mark of a session | The mark as one line, when the arguments have none | One line, `OK <number>` or `ERR <reason>` | `Manager.HangUp` |
 | `procs` | none | The directory `/proc` | One line: a number | `Manager.suspend` |
 | `gpus` | none | The output of `nvidia-smi`, or the directory `/dev` | One line | `Manager.checkGPUs` |
@@ -208,9 +209,43 @@ They are a frame that is not a spec, a terminal without a size, and an input tha
 A program of the spec that is the helper itself, `/.boxfork/guest`, runs from the file of the helper that runs, whatever `PATH` holds. A port bridge is such a program.
 Decision 36 in [decisions.md](../decisions.md) gives the reasons.
 
+For a program with a terminal, the second image of the helper has the command line `/.boxfork/guest session term`.
+It keeps the rules of a terminal for its program, as `term` does (decision 44):
+
+- When the program ends, the group in the foreground of its terminal gets `SIGHUP`.
+  An orphaned group of its session with a stopped process gets `SIGHUP` and then `SIGCONT`.
+- When the engine goes away, or the helper gets `SIGHUP` from `hangup`, the program gets `SIGHUP` and then `SIGCONT`.
+  The helper waits for the program for a maximum of 3.75 seconds, and then ends. It does not kill the program.
+
+A session without a terminal ends as before: each of its processes gets `SIGHUP`, and `SIGKILL` 2.5 seconds later.
+
+### `term`
+
+`runTerm` in [term.go](../../internal/guest/term.go) runs a program on the terminal of an exec of Docker.
+It keeps the rules of a terminal of Linux for that program (decision 44).
+Docker keeps the far end of the terminal open after the client goes away.
+The kernel of gVisor does not signal the foreground when the leader of a session ends.
+
+- The helper is the leader of the session of the terminal, as the exec makes it.
+  It runs the program as its child, in a process group of its own, in the foreground of the terminal.
+- On `SIGHUP` it sends `SIGHUP` and then `SIGCONT` to the program. That is what the kernel sends the leader of a session when the far end of its terminal closes.
+- When the program ends, `leaderGone` reads `/proc`. The group in the foreground of the terminal gets `SIGHUP`.
+  A group of the session with a stopped process and no parent in the session outside the group gets `SIGHUP` and then `SIGCONT`.
+  Where the kernel did this already, as Linux does, the processes no longer have the terminal or are no longer stopped.
+  Thus nothing is sent twice.
+- It then takes the foreground for its own group, and ends with the status of the program: 128 and the number of the signal for a program that a signal ended.
+- A program that is not on the `PATH` gives the status 127, and one that cannot run gives 126.
+
 ### `hangup`
 
-`runHangUp` in [hangup.go](../../internal/guest/hangup.go) sends `SIGHUP` to each process whose environment holds the mark of one session, such as `BOXFORK_SESSION=term_abc`.
+`runHangUp` in [hangup.go](../../internal/guest/hangup.go) sends `SIGHUP` to the processes of one session.
+The daemon names the session with its mark, such as `BOXFORK_SESSION=term_abc`:
+
+- A mark whose value starts with `tty_` is a session on a terminal. Its hangup goes only to the leader of the helper with that mark: `term`, or `session term`.
+  A process with that mark and another command line gets nothing. A leader that is gone already hung its terminal up.
+- For each other mark, as of a session without a terminal or of a port bridge, each process whose environment holds the mark gets `SIGHUP`.
+
+A helper of a build before 9 sends `SIGHUP` to each process with the mark, whatever the mark is.
 It reads the mark as one line of its input, of a maximum of 4 KiB, when its arguments have none.
 The daemon sends the mark that way. The command line of an exec of Kubernetes is a part of the request to the API server, and its audit log keeps that request.
 A helper of a build before 7 takes the mark only as its argument. `Manager.HangUp` then asks again with the mark as the argument.
@@ -579,13 +614,16 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"7"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"9"`.
 Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
 On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
 Version 7 also reads the mark of `hangup` from its input.
+Version 8 added the mode `signal` of the process isolation mode.
+Version 9 added the mode `term`, and sends the hangup of a session on a terminal to the leader of the terminal alone.
 
 The helper reports it in two places: the `version` mode and `FrameHello`.
-The daemon does not compare the value at this time.
+The daemon compares the value in one place: `Manager.leadsTerminal` asks the `version` mode at the first session on a terminal of each container.
+A helper of 9 or later gets the program of that session under `term`, and an earlier helper gets the program itself.
 `Manager.probe` only makes sure that a line comes.
 `openKept` only makes sure that `FrameHello` contains valid JSON.
 

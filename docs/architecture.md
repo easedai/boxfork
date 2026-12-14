@@ -552,18 +552,25 @@ Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api
 A terminal has one stream in each direction, so the engine sends the bytes with no header: `Docker.ExecTTY` does not use `demux`.
 If the client goes away, the handler calls `Shell.HangUp`.
 The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
-`HangUp` thus runs one command in the sandbox, through the helper, that sends `SIGHUP` to each process with the session's `BOXFORK_SESSION`.
-The helper does that work itself (`guest hangup`), so the image needs no program for it.
+`HangUp` thus runs one command in the sandbox through the helper, `guest hangup`, with the session's `BOXFORK_SESSION`.
+The helper does that work itself, so the image needs no program for it.
 
+The end of a session on a terminal follows the rules of a terminal of Linux (decision 44):
 
-`Manager.EndSessions` does the same for each open session when the daemon stops, and the daemon opens no session from then on.
+- On Docker, `Shell` starts the program under `guest term`, where the helper of the sandbox has that command (build 9 and later).
+  The helper leads the session of the terminal and runs the program in a group of its own in the foreground.
+  On `SIGHUP` it gives its program `SIGHUP` and then `SIGCONT`. When the program ends, the group in the foreground gets `SIGHUP`, and an orphaned group with a stopped process gets `SIGHUP` and `SIGCONT`.
+- The mark of a session on a terminal starts with `tty_`. `guest hangup` sends `SIGHUP` only to the leader of the helper with that mark.
+  For any other mark, as of a session without a terminal, it sends `SIGHUP` to each process with the mark.
+- The process isolation mode and Kubernetes keep the rules in the engine (`engine.TerminalRules`).
+  The process mode holds the far end of the terminal. The close of the stream is thus a real hangup, and the kernel keeps the rules.
+  On Kubernetes, `guest session` keeps them for the terminal that it gives its program.
 
-The daemon hangs up only the sessions that it knows. A start of the daemon sends no hangup.
-Two limits come with that. After a daemon that was killed, and not stopped, the program of an open session runs on.
-The timeout of the sandbox is what ends it then.
+`Manager.EndSessions` sends the hangup for each open session when the daemon stops, and the daemon opens no session from then on.
+The state file keeps the marks of the open sessions. A start of the daemon after a kill sends their hangups.
 
 A job that a session left in the background keeps the mark of that session.
-The daemon never signals such a job. It is work that a user meant to leave running.
+The daemon never signals such a job after a clean end of its session. It is work that a user meant to leave running.
 
 ### Read a file
 

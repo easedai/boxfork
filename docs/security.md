@@ -1179,6 +1179,8 @@ What that means:
   The engine sends a beat each 15 seconds, and a helper that gets no frame for 60 seconds while it waits does the same.
   Thus an API service that was killed, or a stream that was lost, leaves no process of a session in the pod.
   The API service keeps the marks of its open sessions in its state file, and after a restart it sends their hangups.
+
+  A program on a terminal gets the hangup of a terminal instead, and a job that a person kept on purpose stays (decision 44).
 - **What comes from the sandbox is as trusted as the code in it.** The output, the exit status and the end of each session and command come from the helper and the program in the sandbox.
   A program in the sandbox can write to the output of the helper, and so it can give any output and any exit status.
   The engine takes no frame of the helper larger than 32 KiB, the size in which a helper writes. A larger one is a cut at once, and so is a frame that stays unfinished for 45 seconds.
@@ -1476,19 +1478,19 @@ This list is as important as the lists above: each item is a gap that boxfork do
   It can change the title of the window, move the cursor, or draw a line that looks like a line of your own shell.
   A terminal that answers a sequence with text sends that text back into the sandbox.
   This is the same exposure as `ssh` to a machine that you do not trust; `boxfork exec` gives you the output as data instead.
-- **The end of a terminal session.** The daemon ends the program of a session that its client left, with `SIGHUP` to each process that carries the session's `BOXFORK_SESSION`.
-  A program in the sandbox can remove that variable from the environment of a process it starts, and a program can ignore `SIGHUP`.
-  Either way the process stays until the sandbox goes, and it keeps the sandbox from a suspension while it runs.
+- **The end of a terminal session.** The end of a session on a terminal follows the rules of a terminal of Linux (decision 44).
+  When its client goes away, its program gets `SIGHUP` and then `SIGCONT`, and a shell passes `SIGHUP` to its jobs.
+  A job under `nohup`, `setsid` or `disown` stays, and so does a job in the background of a shell that exits.
+  A program can also ignore `SIGHUP`.
+  Such a process stays until the sandbox goes, and it keeps the sandbox from a suspension while it runs.
+
   Give each sandbox a timeout; `--max-timeout` makes the daemon refuse a sandbox without one.
 
-  The mark is the environment and not a terminal, so the hangup reaches more than the hangup of a real terminal does.
-  A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+  A session without a terminal ends otherwise: each process that carries the session's `BOXFORK_SESSION` gets `SIGHUP`.
+  A program in the sandbox can remove that variable from the environment of a process it starts.
 
   The daemon hangs up only the sessions that it knows.
-  A daemon that is killed, and not stopped, knows nothing of the sessions that were open.
-  The program of each of them runs on until the timeout of the sandbox.
-
-  A start of the daemon sends no hangup either.
+  The state file keeps the marks of the open sessions, and a daemon that starts after a kill sends their hangups.
   A job that a session left in the background carries the mark of that session for as long as it runs.
   Such a job is work that a user meant to leave running.
   A timeout on each sandbox is thus the one bound that always holds.

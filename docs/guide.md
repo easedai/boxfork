@@ -258,18 +258,21 @@ A session follows the same rules as a command:
 - The timeout of the sandbox still ends the session. Use `boxfork create --timeout` for a session that must last.
 - One sandbox takes more than one session at the same time. Each session has its own size.
 - A session does not use the kept connection. The engine starts the program for each session.
-- If you go away, for example when your window closes, the daemon ends the program of the session.
-  It sends `SIGHUP` to each process of the session, which it finds by a mark in the environment.
-  The mark reaches more than the hangup of a real terminal does: also a process under `setsid`, and one in a pane of `tmux`.
+- The end of a session on a terminal follows the rules of a terminal of Linux, as a login over `ssh` does.
+  If you go away, for example when your window closes, the shell gets `SIGHUP`, as from a terminal that hangs up.
+  Bash then sends `SIGHUP` to each of its jobs, and ends.
+  A job under `nohup`, in a session of its own (`setsid`, `tmux`) or that the shell disowned stays.
   A program that ignores a hangup stays until the sandbox goes.
-- A job that you leave in the background keeps running, and the daemon never ends it:
+  [What ends with a session on a terminal](reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case.
+- A job that you leave in the background of a shell that you end with `exit` keeps running, and the daemon never ends it:
 
   ```sh
   $ boxfork shell "$sb"
-  root@f2c1a9b3d4e5:/# python3 train.py > log &
+  root@f2c1a9b3d4e5:/# nohup python3 train.py > log 2>&1 &
   root@f2c1a9b3d4e5:/# exit
   ```
 
+  With `nohup`, the job also stays when the window closes before you type `exit`.
   The job keeps its sandbox from a suspension while it runs, and a restart of the daemon for an upgrade does not touch it.
   Read its output with `boxfork exec "$sb" -- cat log`.
 - The daemon ends only the sessions that it knows about.

@@ -358,6 +358,10 @@ The helper in [internal/guest/session.go](../../internal/guest/session.go) thus 
    The helper sends `SIGHUP` to the process group of the program and to each process with the mark.
    It sends `SIGKILL` 2.5 seconds later. It ends with the code 129 after 3.75 seconds, thus within 5 seconds in all.
    This holds also while output waits for the engine, and while a write to the input of the program waits.
+
+   A program on a terminal gets the hangup of a terminal instead (decision 44): `SIGHUP` and then `SIGCONT`, and no `SIGKILL`.
+   The helper waits for the program for a maximum of 3.75 seconds, and then ends with the code 129.
+   A job that left the session of the terminal, or that ignores `SIGHUP`, stays, as on Linux.
 2. **No frame for four beats.** The engine sends `FrameBeat` each 15 seconds, and the spec gives that period in `beat_ms`.
    The constant is `DefaultSessionBeat`, and the setting `SessionBeat` of the engine. A helper that waits for a frame and gets none for four periods, 60 seconds, ends as in rule 1.
    The time for which the helper waits for the program to take its input does not count.
@@ -366,6 +370,9 @@ The helper in [internal/guest/session.go](../../internal/guest/session.go) thus 
    The mark is then in `/proc/<pid>/environ` of the helper, as it is in that of the program.
    A variable that a process sets after its start is not in that file.
    Thus the hangup of the API service ends the helper together with its program.
+
+   The second image of a program on a terminal has the command line `guest session term`.
+   The hangup goes to that helper alone, and the helper then ends as in rule 1.
 
 The API service keeps the marks of its open sessions in its state file, as a daemon does.
 

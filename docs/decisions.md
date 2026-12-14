@@ -32,7 +32,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. Each release from 0.1.0 of 6 December 2026 uses it. |
-| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. Decision 44 changes the end of a session on a terminal. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 40 adds `boxfork run`. |
@@ -43,7 +43,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 33 | A limit of GPUs for one session, in which a suspended sandbox keeps its share | Accepted on 13 December 2026 |
 | 34 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
-| 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
+| 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. Decision 44 changes the end of a session on a terminal. |
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 | 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
@@ -51,6 +51,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 41 | The plugin for Claude Code is the folder of the skill, and takes its settings from the environment | Accepted on 14 December 2026 |
 | 42 | HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart | Accepted on 14 December 2026 |
 | 43 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
+| 44 | The end of a session on a terminal follows the rules of a terminal of Linux, and the helper keeps them where the engine does not | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -716,6 +717,7 @@ The first question was thus whether a session goes that way.
   A sandbox with a helper of an earlier build still gets the line of shell.
 - The hangup finds a process by the environment and not by a terminal, so it reaches more than the hangup of a real terminal does.
   A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+  Decision 44 changes this for a session on a terminal: its hangup goes to the leader of the terminal alone.
 - Each way out of a session must send the hangup, and not only the one where the client closes.
   These also do: a connection that cannot be handed over, an upgrade that cannot be sent, and the stop of the daemon.
   So does an engine that started the program and gave back no stream for it.
@@ -1577,6 +1579,7 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
 - A sandbox that is removed, or that ended on its own, cuts each of its sessions after 5 seconds. An exec that ended before is not cut.
 - The helper of a session never outlives its engine:
   - The end of its input without `FrameExitRead` ends each process of the session, and then the helper, within 5 seconds.
+    Decision 44 changes this for a program on a terminal: the terminal hangs up as on Linux.
   - The engine sends `FrameBeat` each 15 seconds. A helper that waits for a frame and gets none for 60 seconds ends in the same way.
   - The helper runs itself again after the handshake, with the variables of the session. Thus the mark of the session is in its environment, and the hangup ends it.
 
@@ -2235,3 +2238,95 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - The API service on Kubernetes uses the same manager, so its new Sandbox objects and their pods get the random names too.
 
 Source: `containerName`, `rename`, `boot`, `leave`, `heldBy` and `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `Mark` and `settleMark` in [internal/sandbox/state.go](../internal/sandbox/state.go). `folderID` in [internal/sandbox/folder_linux.go](../internal/sandbox/folder_linux.go). `Create` and `Rename` in [internal/engine/docker.go](../internal/engine/docker.go). [security.md](security.md#limits-of-the-trusted-level) gives what a trusted sandbox can still learn.
+
+## 44. The end of a session on a terminal follows the rules of a terminal of Linux, and the helper keeps them where the engine does not
+
+**Context.** Issue [#162](https://github.com/mvplab-ai/boxfork/issues/162): under gVisor, a program that had the terminal when its shell ended continued to run.
+A person who closes a terminal expects that program to stop.
+A program that stays uses the processes and the memory of the sandbox until the sandbox ends.
+
+We measured each way that a session ends, on each engine, before a change. The reference was a login `bash` on a real pseudo-terminal of Linux, which is what `ssh` gives.
+In each session the shell had these jobs:
+
+- a job in the background, a job under `nohup`, a job under `setsid` and a job that it disowned,
+- a program in the foreground.
+
+The table gives what ended after 10 seconds. "Stopped" is a stopped job of a shell that was killed. Each other job stayed.
+
+| How the session ended | Linux | Before, gVisor and Kubernetes | Before, trusted level | Before, process mode |
+|---|---|---|---|---|
+| The shell exits with `exit` | Nothing | Nothing | Nothing | Nothing, and the client waits for the jobs |
+| The shell is killed | The foreground, and the stopped job | Nothing: the foreground keeps the terminal | The foreground, and the stopped job | The foreground, and the stopped job. The client waits. |
+| The client goes away, the network breaks, the daemon stops | The background and the foreground | The background, the foreground, the `setsid` job and the disowned job | The same as gVisor | The foreground only |
+
+The client went away by a close of its terminal, by `SIGINT` and by `SIGKILL`. The network broke for 200 seconds.
+The daemon stopped with `SIGTERM`, and it was killed with `SIGKILL` and started again. On Kubernetes, the API service also cut a client that took nothing for 45 seconds.
+A kill of the daemon in the process mode gave the result of Linux: the kernel hung the terminal up when the daemon ended.
+The job under `nohup` stayed in each case.
+
+**Decision.**
+
+- The end of a session on a terminal follows the rules of a terminal of Linux, on each engine:
+  - When the far end of the terminal goes away, the program of the session gets `SIGHUP` and then `SIGCONT`.
+    The far end is the client, its connection, the daemon, or the API service on Kubernetes.
+    The program does with the signal what it does on Linux. Bash sends `SIGHUP` to each job that it did not disown, and ends.
+  - When the program of the session ends, for any reason, the process group in the foreground of the terminal gets `SIGHUP`.
+    A group of the session with a stopped process and no parent in the session outside the group gets `SIGHUP` and then `SIGCONT`.
+  - No other process gets a signal from the end of a session.
+- The process isolation mode keeps the rules with the kernel. The daemon holds the far end of the terminal, so the close of the stream is a real hangup.
+  The daemon no longer kills the program at that close. The output of the session ends once the program ended and nothing came for 300 ms.
+- On Docker, with gVisor and at the trusted level, the helper keeps the rules. The daemon starts the program as `/.boxfork/guest term -- <program>`.
+  The helper is the leader of the session of the terminal. It runs the program as its child, in a group of its own, in the foreground.
+  It passes `SIGHUP` on to the program as the kernel sends it to a leader.
+  It signals the groups of the terminal when the program ends.
+- On Kubernetes, `guest session` keeps the same rules for the terminal that it gives its program. Its second image is `guest session term`.
+- The mark of a session on a terminal starts with `tty_`, for example `BOXFORK_SESSION=tty_abc`.
+  `guest hangup` sends `SIGHUP` to the leader of the helper with that mark, and to no other process.
+- A session without a terminal and a port bridge keep decision 24: each process with the mark gets `SIGHUP`.
+- The daemon asks the helper of a container for its build at the first session on a terminal, and keeps the answer.
+  A helper of build 9 or later gets `guest term`. An earlier helper gets the program itself, and keeps the hangup of before.
+  A helper that does not answer gets no session on a terminal.
+- `boxfork exec` and `run_steps` do not change: a command has no terminal.
+
+After the change, each case of the table gave the result of Linux on each engine.
+`scripts/proof/shell.sh` holds the three kinds of end with 17 checks, on Docker with gVisor, in the process mode and on Kubernetes.
+
+**Reason.**
+
+- **The rules of Linux are what a person knows.** A person who used `ssh` knows that `nohup`, `setsid`, `tmux` and `disown` keep a program, and that a closed window ends the rest.
+- **The rules of the measure, not a signal to each process on the terminal.** On Linux, a job in the background of a shell that exits keeps running.
+  A rule that sends `SIGHUP` to each process with the terminal ends that job, and Linux does not end it.
+- **A leader in the sandbox, not a signal by the mark.** The kernel signals the groups of a session, which the leader of the session knows.
+  The mark of decision 24 is in each process that got the environment, also in one that left the session on purpose.
+- **A leader process, and not a command of the daemon after the end.** The leader waits for its program with `wait4` and reads the foreground of its own terminal.
+  A command that the daemon sends later must find the session again.
+  The process ID of a leader that ended can then belong to a new process.
+- **No path of the bytes through the helper on Docker.** The leader holds no end of the terminal and carries no byte, so decision 24 stays as it is.
+- **A mark for a terminal.** Without it, a hangup that came after the leader ended found no leader.
+  It then sent `SIGHUP` to each process with the mark. On Kubernetes, a kill of the API service ended the jobs that a person kept that way.
+  A helper of a build before 9 does not read the mark, and does what it did.
+- **The process mode needs no leader.** Its kernel keeps the rules for a terminal whose far end the daemon holds. The kill at the close was the defect.
+
+**Other choices.**
+
+- `SIGHUP` and `SIGCONT` to each process that has the terminal as its controlling terminal, at each end of a session. Not selected: see the reason above.
+- `vhangup` or `TIOCVHANGUP` in the sandbox. Not selected: they need `CAP_SYS_TTY_CONFIG` or `CAP_SYS_ADMIN`, which a sandbox does not have.
+- A command of the daemon that signals the foreground after the program ended. Not selected: see the reason above.
+- The terminal of the helper on Docker, as on Kubernetes. Not selected: the helper then carries the bytes that the engine carries (decision 24).
+
+**Cost.**
+
+- On Docker, a session on a terminal is two processes in the sandbox: the helper and the program. `ps` shows the helper as the parent of the shell, and the shell is not the leader of its session.
+- The first session on a terminal of each container costs one more exec, the question of the build.
+- A job in the background of a shell that exits stays, as on Linux, and uses the processes of the sandbox until it ends.
+- A program of the session that ignores `SIGHUP` stays until the sandbox ends, as on Linux.
+- What a shell does with `SIGHUP` is the work of the shell. The measure used `bash`. A different shell does what it does on Linux.
+- A sandbox with a helper of a build before 9 keeps the hangup of before until somebody makes it again.
+- Under gVisor, the processes of a session keep the terminal in `/proc/<pid>/stat` after its leader ended. Linux takes it away. No signal depends on this.
+
+Source:
+
+- `runTerm`, `leaderGone` and `afterLeader` in [internal/guest/term.go](../internal/guest/term.go), and `hangUpIn` in [internal/guest/hangup.go](../internal/guest/hangup.go).
+- `endAll` and `runSession` in [internal/guest/session.go](../internal/guest/session.go).
+- `leadsTerminal` and `Shell` in [internal/sandbox/shell.go](../internal/sandbox/shell.go), and `engine.TerminalRules` in [internal/engine/engine.go](../internal/engine/engine.go).
+- `ExecTTY`, `ttyOut` and `run.Close` in [internal/engine/process/exec_linux.go](../internal/engine/process/exec_linux.go).

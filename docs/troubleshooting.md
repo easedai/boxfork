@@ -25,6 +25,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | A command fails with `the command's connection to the sandbox was lost` | The container stopped, or a process in the sandbox killed the helper. | [A command fails: the connection was lost](#a-command-fails-the-connection-was-lost) |
 | A command fails with `the sandbox's helper did not answer for the command` | A process in the sandbox stopped or replaced the helper. | [A command fails: the helper did not answer](#a-command-fails-the-helper-did-not-answer) |
 | A command cannot resolve a name, so `pip install` or `git clone` fails | Docker and the machine name no name server that a sandbox can reach. | [A sandbox does not resolve names](#a-sandbox-does-not-resolve-names) |
+| A program still runs after you closed the terminal of `boxfork shell`, or a program that you kept is gone | The end of a session follows the rules of a terminal of Linux. | [A program still runs after I closed the terminal](#a-program-still-runs-after-i-closed-the-terminal) |
 | **A sandbox or a snapshot is not where you expect** | | |
 | A call fails with `no sandbox with that id` | The timeout of the sandbox ended. The default timeout is 5 minutes. | [A sandbox disappeared](#a-sandbox-disappeared) |
 | `boxfork ls` shows the state `suspended` | The sandbox was idle for its idle time. | [A sandbox is suspended](#a-sandbox-is-suspended) |
@@ -553,6 +554,31 @@ To correct the problem:
 
 The daemon reads the files of the machine once, at its start.
 The file [cmd/boxfork/hostdns.go](../cmd/boxfork/hostdns.go) reads them, and `Manager.setDNS` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) gives them to a sandbox.
+
+### A program still runs after I closed the terminal
+
+A program that you started in a session of `boxfork shell` runs on after the session ended, and it uses processes and memory of the sandbox.
+The end of a session on a terminal follows the rules of a terminal of Linux, as a login over `ssh` does ([decision 44](decisions.md#44-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not)).
+These programs stay after the end of a session:
+
+- A job in the background of a shell that you ended with `exit`. Linux ends only the program in the foreground then.
+- A job under `nohup`, in a session of its own (`setsid`, `tmux`, `screen`), or that the shell disowned. A person keeps such a job on purpose.
+- A program that ignores `SIGHUP`.
+
+Do these steps:
+
+1. List the programs of the sandbox: `boxfork exec <sandbox> 'ps -ef'`. An image without `ps` lists them with `ls /proc`.
+2. End the program: `boxfork exec <sandbox> 'kill <process ID>'`.
+3. Next time, end your jobs before you type `exit`. The command `jobs` lists them, and `kill %1` ends the first one.
+
+The reverse problem has the same cause: a program that you wanted to keep is gone after you closed the terminal.
+A job in the background of the shell gets `SIGHUP` from the shell when the terminal closes.
+Start such a program with `nohup`, with `setsid`, or with `disown` after the `&`, or run it with `boxfork exec`.
+[What ends with a session on a terminal](reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case and the commands.
+
+A sandbox that an earlier release made ends its sessions on a terminal as before.
+Each process of such a session gets `SIGHUP` when the client goes away.
+This includes a job under `setsid` or `disown`. Make the sandbox again to get the rules of a terminal.
 
 ## A sandbox or a snapshot is not where you expect
 

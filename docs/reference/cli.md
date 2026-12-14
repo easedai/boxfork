@@ -824,7 +824,7 @@ A session ends before the program in these cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or a timeout.
   The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
-- The daemon stops. It ends the program of each session that it has with `SIGHUP`.
+- The daemon stops. It hangs up the terminal of each session that it has: see [What ends with a session on a terminal](#what-ends-with-a-session-on-a-terminal-and-what-stays).
 - The program closed its outputs and the engine gives no status for it in five seconds.
 - The stream of the program from the engine stops in the middle of a part.
   The daemon then does not know how the program ended, and it ends the program with `SIGHUP`.
@@ -837,6 +837,47 @@ It is not the status that the program chose.
 
 The output and the exit status come from the program and the helper in the sandbox.
 They are as trusted as the code in the sandbox: a program in the sandbox can give any exit status and any output.
+
+#### What ends with a session on a terminal, and what stays
+
+A session on a terminal ends as a terminal of Linux ends, for example a login over `ssh`.
+This is the same on Docker with gVisor, at the trusted level, in the process isolation mode and on Kubernetes.
+[Decision 44](../decisions.md#44-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure and the reasons.
+
+| How the session ends | What gets `SIGHUP` | What stays |
+|---|---|---|
+| The shell exits: `exit`, or `Ctrl-D` at the prompt | The program in the foreground of the terminal. At the prompt, that is the shell itself. | Each job in the background |
+| The shell ends for a different reason, for example a kill | The program in the foreground of the terminal | Each job in the background |
+| The client goes away: you close the window, `boxfork` gets `SIGINT`, `SIGTERM` or `SIGKILL`, the network breaks, the daemon stops or restarts, or Kubernetes cuts the session | The shell, and then `SIGCONT`. Bash then sends `SIGHUP` to each of its jobs, and ends. | A job under `nohup`, a job in a session of its own (`setsid`, `tmux`, `screen`), and a job that the shell disowned |
+
+In each case, a stopped job that has no parent in the session any more gets `SIGHUP` and then `SIGCONT`.
+Bash itself ends its stopped jobs when you type `exit` two times.
+Nothing else in the sandbox gets a signal from the end of a session.
+
+A program that you start in the background of a shell thus runs on after `exit`, as on Linux.
+It uses processes and memory of the sandbox until it ends, or until the sandbox ends.
+End it with `kill %1`, or with `kill` and its process ID, before you exit.
+
+To keep a program after the terminal closes, start it in one of these ways:
+
+```sh
+$ nohup python3 train.py > train.log 2>&1 &
+$ setsid python3 train.py > train.log 2>&1 < /dev/null &
+$ python3 train.py > train.log 2>&1 & disown
+```
+
+`tmux` and `screen` keep a program too, where the image has them.
+A command of [`boxfork exec`](#boxfork-exec) has no terminal, and its jobs in the background run on after it ends.
+
+A session without a terminal (`--no-tty`) has no terminal to hang up, and the table is not for it.
+If its client goes away, the daemon ends its program, and on Docker and Kubernetes also each process that carries the mark of the session.
+If its program ends by itself, its jobs stay.
+
+On Docker, the helper of the sandbox leads the terminal of the session: `ps` shows `/.boxfork/guest term` as the parent of the shell.
+The helper keeps the rules of the table, which Docker and gVisor do not keep for a terminal.
+A sandbox that an earlier release made has a helper without this command.
+Its sessions on a terminal then end as before: each process of the session gets `SIGHUP` when the client goes away.
+Make such a sandbox again to get the rules of the table.
 
 A session that you ask for while the daemon stops is refused with the code `daemon_stopping`.
 The sandboxes keep running, so you can open the session again once the daemon runs.

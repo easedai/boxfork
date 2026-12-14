@@ -26,6 +26,15 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
   [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
   [Decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
+- The end of a session of `boxfork shell` on a terminal follows the rules of a terminal of Linux on each engine ([#162](https://github.com/mvplab-ai/boxfork/issues/162)).
+  When the client goes away, the shell gets `SIGHUP` and passes it to its jobs. A job under `nohup`, `setsid`, `tmux` or `disown` now stays.
+  Before, each process of the session got `SIGHUP`, also a job that a person kept on purpose.
+  When the shell ends, the program in the foreground of the terminal gets `SIGHUP`, and a stopped job gets `SIGHUP` and `SIGCONT`.
+  Before, under gVisor and on Kubernetes, such a program kept the terminal and ran on.
+
+  On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
+  A sandbox that an earlier release made keeps the end of before.
+  [What ends with a session on a terminal](docs/reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case, and [decision 44](docs/decisions.md#44-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure.
 
 ### Added
 
@@ -218,6 +227,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- In the process isolation mode, a shell on a terminal that exits ends its session also while a job in the background holds the terminal. Before, the client waited until the job ended.
+  A client that goes away no longer kills the shell before the shell can pass the hangup to its jobs.
 - `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
   Before, a program in the sandbox changed a file to a link after the listing.
   The copy then got the file that the link named.
