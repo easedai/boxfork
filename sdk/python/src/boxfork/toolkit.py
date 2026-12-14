@@ -24,6 +24,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
+from ._api import older_daemon, unknown_field
 from ._http import Connection, sandbox_path
 from .errors import BoxforkError, APIError, NotFound
 
@@ -74,6 +75,12 @@ OWN_KEY = "boxfork.session_sandbox"
 # The first release of the daemon whose tools keep the marks. The tools of
 # an earlier daemon refuse metadata, and their definitions say nothing of it.
 _MARK_SINCE = "0.4.2"
+# The arguments of the tools of this release that a daemon of 0.4.1 or
+# earlier does not have. The toolkit offers the daemon's own definitions, so
+# a model sees none of them there; if it gives one all the same, the refusal
+# says that a newer daemon has it. Any other argument the daemon does not
+# know is a mistake of the model.
+_NEWER_ARGUMENTS = {"sandbox_create": ("isolation",)}
 _log = logging.getLogger(__name__)
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # What the daemon says of a sandbox or a snapshot that does not exist. The
@@ -453,7 +460,11 @@ class Toolkit:
         return copies, copies * each
 
     def _call(self, name: str, arguments: Mapping[str, Any]) -> Dict[str, Any]:
-        return self._conn.call("POST", "/v1/tools/" + urllib.parse.quote(name, safe=""), json_body=dict(arguments))
+        res = self._conn.call("POST", "/v1/tools/" + urllib.parse.quote(name, safe=""), json_body=dict(arguments))
+        field = unknown_field(res.get("code"), res.get("text")) if res.get("is_error") else None
+        if field in _NEWER_ARGUMENTS.get(name, ()):
+            res = dict(res, text=older_daemon(res["text"], field, self._conn.info()))
+        return res
 
     def _longest(self, name: Optional[str] = None) -> float:
         """The longest a call of the named tool can take, in seconds; of any tool with no name."""

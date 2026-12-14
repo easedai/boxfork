@@ -14,9 +14,9 @@ import urllib.request
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
 from ._api import (MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
-                   is_local, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, sandbox_path,
-                   unreachable_message, upgrade_head)
-from .errors import BoxforkError, DaemonUnreachable
+                   is_local, newer_field, older_daemon, parse_head, port_opened, port_path, ports_need_no_proxy,
+                   redirect_refused, sandbox_path, unreachable_message, upgrade_head)
+from .errors import BoxforkError, DaemonUnreachable, from_response
 
 DEFAULT_URL = "http://127.0.0.1:7070"
 
@@ -169,7 +169,11 @@ class Connection:
                 raw = e.read(1 << 20)
             if e.code in REDIRECTS:  # urllib before Python 3.11 does not give a 308 to _NoRedirect
                 raise redirect_refused(e.code, req.full_url, e.headers.get("Location", "")) from None
-            raise api_error(e.code, e.reason, raw) from None
+            err = api_error(e.code, e.reason, raw)
+            field = newer_field(err)
+            if field:
+                err = from_response(err.status, err.code, older_daemon(err.message, field, self.info()))
+            raise err from None
         except (urllib.error.URLError, OSError) as e:
             raise DaemonUnreachable(unreachable_message(self.url, getattr(e, "reason", e))) from None
         try:
@@ -192,6 +196,14 @@ class Connection:
     def send(self, req: Request) -> Any:
         """Send a request of :mod:`._api` and return its JSON answer."""
         return self.call(req.method, req.path, query=req.query, json_body=req.json_body)
+
+    def info(self) -> Any:
+        """The answer of ``GET /v1/info``, or None if there is none. Only a
+        refusal of a field asks for it, for the version of the daemon."""
+        try:
+            return self.call("GET", "/v1/info")
+        except (BoxforkError, ValueError):
+            return None
 
 
     def open_port(self, sandbox_id: str, port: int) -> socket.socket:

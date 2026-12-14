@@ -81,6 +81,32 @@ def api_error(status: int, reason: str, raw: bytes) -> APIError:
     return from_response(status, code, message)
 
 
+# The field that the daemon refused as one it does not know, at the end of its
+# message: 'invalid JSON body: unknown field "isolation"' for a body, and
+# 'Invalid arguments: unknown field "isolation"' for a tool call.
+_UNKNOWN_FIELD = re.compile(r'unknown field "([^"]+)"$')
+
+
+def unknown_field(code: Any, message: Any) -> Optional[str]:
+    """The field that a refusal with ``invalid_request`` names as unknown to the daemon, or None."""
+    m = _UNKNOWN_FIELD.search(message) if code == "invalid_request" and isinstance(message, str) else None
+    return m.group(1) if m else None
+
+
+def older_daemon(message: str, field: str, info: Any) -> str:
+    """The refusal of a field that this SDK has and the daemon does not have,
+    with what ``info``, the answer of ``GET /v1/info``, gives of its version."""
+    version = info.get("version") if isinstance(info, Mapping) else None
+    daemon = f"The boxfork daemon is version {version}, which" if version else "The boxfork daemon"
+    return f'{message}. {daemon} does not have "{field}". A newer daemon has it.'
+
+
+def newer_field(err: APIError) -> Optional[str]:
+    """The field of a body that the daemon refused as unknown. The SDK sends
+    only fields that it knows, so the field is one of a later release."""
+    return unknown_field(err.code, err.message) if err.status == 400 else None
+
+
 #: The statuses of a redirect. The daemon never sends one, and no client follows one.
 REDIRECTS = (301, 302, 303, 307, 308)
 
