@@ -1241,6 +1241,7 @@ Source: [internal/engine/docker.go](../internal/engine/docker.go), [internal/gue
 | Length of a one-line reason from the helper | `oneLine` | 300 characters |
 | What a reader keeps of what came in the place of the first frame of a stream | `maxSaid` | 4 KiB |
 | Words of the engine or of the sandbox in a message for a client | `maxSandboxWords` in `fromSandbox` | 200 characters, with `...` at the cut, and no control character and no format character |
+| The message of the helper about a file, for a client | `maxFileMessage` in `fileMessage` | 4096 characters, the length of a path, and no control character and no format character |
 | Signal number | `ParseSignal` | From 1 to 64 |
 | Output of one stream that a tool gives to a model | `modelChars` | 12000 characters. The function `middle` cuts the middle of a longer output. |
 | Output of one stream that a tool keeps | `captureBytes` | 2 MiB |
@@ -1259,7 +1260,8 @@ The helper runs in the sandbox, where a program can replace it or stop it, so th
 - `cmdConn.read` drops a frame for a command number that does not exist. A frame that is not correct ends the connection.
 - `capped` keeps only the first bytes of an output, up to the limit.
 - Timers (`keptHello`, `keptStall`, the waits in `askAs`) stop a wait for a helper that does not answer.
-- `fromSandbox` cleans each word of the helper or of the engine that goes into a message ([notstarted.go](../internal/sandbox/notstarted.go)).
+- `cleaned` cleans each word of the helper or of the engine that goes into a message ([notstarted.go](../internal/sandbox/notstarted.go)).
+  It does so through `fromSandbox`, or through `fileMessage` for the message about a file.
   Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
 
 The other defences protect the machine, the API and the records:

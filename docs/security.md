@@ -1033,6 +1033,7 @@ Thus each read from a sandbox has a limit of size, a limit of time, or both:
 | The error output of a helper process | 16 KiB | `maxStderr` in [docker.go](../internal/engine/docker.go) |
 | What came in the place of the first frame or the first answer line of a helper | 4 KiB | `maxSaid` in [proto.go](../internal/guest/proto.go) |
 | Words of the helper or of the engine in a message for a client | 200 characters | `fromSandbox` in [notstarted.go](../internal/sandbox/notstarted.go) |
+| The message of the helper about a file, for a client | 4096 characters, the length of a path | `fileMessage` in [notstarted.go](../internal/sandbox/notstarted.go) |
 | The first answer on a kept connection | 15 seconds | `keptHello` in [kept.go](../internal/sandbox/kept.go) |
 | A kept connection that does not take data. Time in which the engine freezes the sandbox does not count. | 10 seconds | `keptStall` in [kept.go](../internal/sandbox/kept.go) |
 | The content of a file | The size that the helper gave in the header, and no more | `ReadFile` in [files.go](../internal/sandbox/files.go) |
@@ -1049,7 +1050,7 @@ Other rules for this boundary:
   A client of a terminal session is a program of the project, and not a client that must keep working.
 - A helper that is stopped or that lies can break only the commands of its own sandbox.
   The client then gets an error, and the daemon opens a new connection for the next command.
-- Each word of the helper or of the engine that goes into a message for a client goes through `fromSandbox` first.
+- Each word of the helper or of the engine that goes into a message for a client goes through `cleaned` first, by `fromSandbox` or `fileMessage`.
   Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
   The function keeps a maximum of 200 characters, with `...` at the cut, and makes each run of space one space.
   It takes out each control character, which a terminal acts on.

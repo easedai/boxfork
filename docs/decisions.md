@@ -2507,9 +2507,11 @@ Two reviews ran it on gVisor, runc, Podman and the process isolation mode. "Othe
 - The stream of a command gives an `error` event with the code `not_started`. The error body has no `exit_code`.
   `boxfork shell`, `boxfork exec` and `boxfork run` end with status 1 for this refusal, as for each other refusal.
 - On Docker, a session whose command `start` itself cannot start gets the words and the status of the engine as they are. The daemon does not guess a cause.
-- Words from the side of the sandbox, which are words of the helper or of the engine, go through one function, `fromSandbox` in [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go).
-  It keeps a maximum of 200 characters, with `...` at the cut. It takes out each control character and each format character, and makes each run of space one space.
-- Each path that puts such words in a message uses `fromSandbox`. Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
+- Words from the side of the sandbox, which are words of the helper or of the engine, go through one function, `cleaned` in [internal/sandbox/notstarted.go](../internal/sandbox/notstarted.go).
+  It takes out each control character and each format character, and makes each run of space one space.
+  It keeps a maximum of 200 characters, with `...` at the cut (`fromSandbox`).
+  The message of the helper about a file names the path that the client gave. So it keeps a maximum of 4096 characters, the length of a path (`fileMessage`).
+- Each path that puts such words in a message uses `cleaned`. Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
   `TestWordsOfTheSandboxAreClean` holds each path.
 - An end of a command with an error never has the `exit_code` 0. The daemon makes it 126.
 
@@ -2541,6 +2543,9 @@ Two reviews ran it on gVisor, runc, Podman and the process isolation mode. "Othe
 - Such a program can give a wrong sentence and a wrong status.
   It can also end before its first frame, so that each call gets `not_started`, with words that advise a higher `--pids-limit`.
 - On Docker, a session whose command `start` cannot start gets the words and the status of the engine, and no sentence of boxfork. The limit of processes is an example.
+- The command `start` is a Go program, and the runtime of Go uses three threads before the `execve`. Each thread counts in the limit of processes.
+  A sandbox with one or two processes free can start a program of one process directly, but not through the helper.
+  A session then ends with 2 and the words `runtime: failed to create new OS thread`. A live run on runc gave this result.
 - The `exit_code` of a command changes from 127 to 126 for a program that is there and cannot be executed.
   It changes the same way for a working directory that cannot be used.
   A script that reads 127 for each failure of a start must also read 126.
