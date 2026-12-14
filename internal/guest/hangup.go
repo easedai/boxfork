@@ -27,6 +27,20 @@ import (
 // The daemon says which processes with one environment entry, such as
 // "BOXFORK_SESSION=term_abc". One hangup is for one session: the daemon
 // sends it when that session ends and its program does not.
+//
+// A session on a terminal has a mark whose value starts with TermMark, and
+// its hangup goes to the leader of its terminal alone (see term.go): the
+// leader hangs the terminal up as Linux does, and a program that a person
+// kept on purpose carries on. A leader that is gone already hung its
+// terminal up, and a terminal of a real kernel, as in the process isolation
+// mode, has no leader of the helper at all: either way nothing else gets the
+// hangup. For any other mark, as of a session without a terminal or of a
+// port bridge, each process that carries the mark gets it. A helper of a
+// build before 9 sends it to each such process for every mark.
+
+// TermMark starts the value of the mark of a session on a terminal, such as
+// "BOXFORK_SESSION=tty_abc".
+const TermMark = "tty_"
 
 // The first word of the answer of the hangup command.
 const (
@@ -84,8 +98,10 @@ func runHangUp(args []string, in io.Reader, out, errOut io.Writer) int {
 	return 0
 }
 
-// hangUpIn sends the hangup to each process under dir whose environment has
-// the entry mark, and reports how many got it.
+// hangUpIn sends the hangup to the terminal leaders under dir whose
+// environment has the entry mark, or, for a mark of a session that is not
+// on a terminal, to each process with that entry. It reports how many got
+// it.
 //
 // The first process is left alone, because the sandbox ends with it, and so
 // is the caller, which carries the mark when the daemon runs this for a
@@ -95,7 +111,8 @@ func hangUpIn(dir string, self int, mark string, kill func(pid int) error) (int,
 	if err != nil {
 		return 0, err
 	}
-	n, seen := 0, false
+	var marked, leaders []int
+	seen := false
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil {
@@ -114,17 +131,27 @@ func hangUpIn(dir string, self int, mark string, kill func(pid int) error) (int,
 		if !MarkedBy(environOf(raw), mark) {
 			continue
 		}
+		marked = append(marked, pid)
+		if cmdline, err := os.ReadFile(filepath.Join(dir, e.Name(), "cmdline")); err == nil && isTermLeader(cmdline) {
+			leaders = append(leaders, pid)
+		}
+	}
+	if !seen {
+		// A directory with no processes at all is not a process table.
+		// Saying "nothing was left running" from it would be a guess.
+		return 0, fmt.Errorf("%s lists no processes", dir)
+	}
+	if _, value, _ := strings.Cut(mark, "="); strings.HasPrefix(value, TermMark) {
+		marked = leaders
+	}
+	n := 0
+	for _, pid := range marked {
 		if err := kill(pid); err != nil {
 			// It ended between the read and the signal, which is what the
 			// hangup wanted.
 			continue
 		}
 		n++
-	}
-	if !seen {
-		// A directory with no processes at all is not a process table.
-		// Saying "nothing was left running" from it would be a guess.
-		return 0, fmt.Errorf("%s lists no processes", dir)
 	}
 	return n, nil
 }

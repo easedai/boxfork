@@ -51,12 +51,20 @@ import (
 // starts an agent of the container that way, in the copy of a project. The
 // mode puts the daemon's own launcher on the machine at its start, so no
 // earlier launcher gets such a spec.
-const Version = "8"
+//
+// 9 adds the term command, which leads the terminal of a session on Docker
+// and keeps the rules of a terminal for it (decision 44). A daemon on
+// Docker starts a session on a terminal through it where the helper of the
+// sandbox has it, and starts the program itself in a sandbox of an earlier
+// build. The hangup of a session goes to the leader of its terminal where
+// the session has one, and the session command keeps the same rules for
+// the terminal that it gives its program on Kubernetes.
+const Version = "9"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT | confine -- <command> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | term -- <command> [argument...] | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT | confine -- <command> [argument...] | version")
 		return 2
 	}
 	loadStartRule()
@@ -95,6 +103,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runBridge(args[1], in, out)
 	case "session":
 		return runSession(in, out, errOut)
+	case "term":
+		return runTerm(args[1:], errOut)
 	case "hangup":
 		return runHangUp(args[1:], in, out, errOut)
 	case "procs":

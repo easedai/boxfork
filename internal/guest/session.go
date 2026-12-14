@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,10 +71,12 @@ const MaxSessionFrame = 32 << 10
 // A helper never outlives its engine. The end of its input without
 // FrameExitRead is an engine that went away; so is an engine from which no
 // frame came for silenceBeats periods of the beat of the spec, while the
-// helper waited for one. Either way the helper ends each process of its
-// session, with SIGHUP and then SIGKILL, and then itself, within
-// sessionEndWait, also where it waits on a write of output that nobody
-// takes.
+// helper waited for one. Either way the helper ends the session and then
+// itself, within sessionEndWait, also where it waits on a write of output
+// that nobody takes. A program on a terminal gets what a terminal whose far
+// end went away gives (term.go): SIGHUP and then SIGCONT, and a program
+// that a person kept on purpose carries on. A session without a terminal
+// ends each of its processes, with SIGHUP and then SIGKILL.
 const (
 	silenceBeats   = 4
 	sessionEndWait = 5 * time.Second
@@ -141,8 +144,11 @@ func SessionHandshake(in io.Reader, out io.Writer) (SessionSpec, error) {
 // After the handshake the helper runs itself again, with the environment of
 // the session and the spec in sessionSpecEnv. The mark of the session is
 // then in /proc/<pid>/environ of the helper, as it is in that of the
-// program, and the hangup of the daemon ends the helper as well. A variable
-// that this process sets after its start is not in that file.
+// program, and the hangup of the daemon finds the helper as well. A
+// variable that this process sets after its start is not in that file. For
+// a program on a terminal, the second image has "term" after "session" on
+// its command line: it leads that terminal, and the hangup goes to it
+// alone.
 func runSession(in io.Reader, out, errOut io.Writer) int {
 	if raw, ok := os.LookupEnv(sessionSpecEnv); ok {
 		os.Unsetenv(sessionSpecEnv)
@@ -167,7 +173,11 @@ func runSession(in io.Reader, out, errOut io.Writer) int {
 	}
 	if self, err := os.Executable(); err == nil {
 		if p, err := json.Marshal(spec); err == nil {
-			syscall.Exec(self, []string{os.Args[0], "session"}, append(os.Environ(), sessionSpecEnv+"="+string(p)))
+			argv := []string{os.Args[0], "session"}
+			if spec.Term != nil {
+				argv = append(argv, "term")
+			}
+			syscall.Exec(self, argv, append(os.Environ(), sessionSpecEnv+"="+string(p)))
 		}
 		// Exec returns only where it failed: this image serves the session,
 		// and only the program carries the mark.
@@ -213,12 +223,9 @@ func commandOf(spec SessionSpec) (*exec.Cmd, int, error) {
 		}
 		path = self
 	} else {
-		p, err := exec.LookPath(spec.Argv[0])
+		p, code, err := programPath(spec.Argv[0])
 		if err != nil {
-			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-				return nil, 127, err
-			}
-			return nil, 126, err
+			return nil, code, err
 		}
 		path = p
 	}
@@ -261,6 +268,12 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 		pumps[i] = newPump(o.r, l.out(o.typ))
 	}
 	err = cmd.Wait()
+	if prog.term != nil {
+		// The program led the session of its terminal, and the groups of
+		// that terminal get what they get when a leader ends.
+		leaderGone("/proc", prog.pid, os.Getpid())
+	}
+	close(prog.ended)
 	for _, p := range pumps {
 		p.finish()
 	}
@@ -358,8 +371,15 @@ func (l *sessionLink) relay(prog *sessionProg) <-chan struct{} {
 
 // guard ends the session and the helper once the engine is gone: its input
 // ended without FrameExitRead, or no frame came for the silence while the
-// relay waited for one. It returns when the engine read the status.
+// relay waited for one. The hangup of the daemon says the same to the
+// leader of a terminal with SIGHUP. It returns when the engine read the
+// status.
 func (l *sessionLink) guard(prog *sessionProg) {
+	var hup chan os.Signal
+	if prog != nil && prog.term != nil {
+		hup = make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+	}
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -367,6 +387,7 @@ func (l *sessionLink) guard(prog *sessionProg) {
 			select {
 			case <-l.read:
 				return
+			case <-hup:
 			case <-l.lost:
 			case <-tick.C:
 				if l.silence == 0 || !l.waiting.Load() || time.Since(time.Unix(0, l.last.Load())) < l.silence {
@@ -379,9 +400,24 @@ func (l *sessionLink) guard(prog *sessionProg) {
 	}()
 }
 
-// endAll ends each process of the session, the program and what carries
-// the mark, and then the helper: nobody can read what they write.
+// endAll ends the session and then the helper: nobody can read what its
+// processes write. A program on a terminal gets what a terminal whose far
+// end went away gives it, SIGHUP and then SIGCONT, and the helper waits for
+// it to end, as the rules of a terminal want the end of its leader. Each
+// process of a session without a terminal gets SIGHUP and then SIGKILL:
+// the program and what carries the mark.
 func (l *sessionLink) endAll(prog *sessionProg) {
+	if prog != nil && prog.term != nil {
+		syscall.Kill(prog.pid, syscall.SIGHUP)
+		syscall.Kill(prog.pid, syscall.SIGCONT)
+		select {
+		case <-prog.ended:
+		case <-time.After(sessionEndWait * 3 / 4):
+			// A program that keeps running after a hangup keeps running, as
+			// on Linux. The timeout of the sandbox ends it.
+		}
+		os.Exit(128 + int(syscall.SIGHUP))
+	}
 	signalSession(prog, l.mark, syscall.SIGHUP)
 	time.Sleep(sessionEndWait / 2)
 	signalSession(prog, l.mark, syscall.SIGKILL)
@@ -431,8 +467,12 @@ type sessionProg struct {
 	// term is the terminal of the program, which is in as well; nil
 	// without one.
 	term *os.File
-	// pid is the program's, which leads its process group.
+	// pid is the program's, which leads its process group, and on a
+	// terminal its session.
 	pid int
+	// ended is closed once the program ended and, on a terminal, the
+	// groups of the terminal got what the end of a leader gives them.
+	ended chan struct{}
 
 	endOnce sync.Once
 }
@@ -458,7 +498,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 			return nil, err
 		}
 		// A terminal joins the two outputs.
-		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: cmd.Process.Pid}, nil
+		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: cmd.Process.Pid, ended: make(chan struct{})}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {
@@ -497,7 +537,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 	inR.Close()
 	outW.Close()
 	errW.Close()
-	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}, pid: cmd.Process.Pid}, nil
+	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}, pid: cmd.Process.Pid, ended: make(chan struct{})}, nil
 }
 
 // write gives the program input. A program that ended takes none, and
