@@ -29,7 +29,7 @@ The design has three decisions:
 - **A volume is never a path on the host.** The daemon gives the engine the name of a volume, never a directory of the host.
   A client cannot use a mount to reach a file of the host.
 - **Only the volumes of the daemon are visible.** The daemon does not list, mount or delete a volume that a different program or a different daemon made.
-  [Decision 44](../decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
+  [Decision 45](../decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 A volume has no size limit. The engine stores it on the disk of the host.
 

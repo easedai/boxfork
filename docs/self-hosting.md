@@ -533,7 +533,7 @@ This table gives what the two daemons keep apart on Docker, and what they share:
 
 **Caution:** Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own and does not touch the volumes of the original. But it holds the sandboxes and the snapshots of before the copy, and two daemons then use them.
 
-The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does each of these checks on one Docker. [Decision 44](decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
+The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does each of these checks on one Docker. [Decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark) gives the reasons.
 
 ### A GPU machine
 

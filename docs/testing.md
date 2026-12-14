@@ -432,6 +432,21 @@ Other scripts do checks only, through a client:
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
 
+The script [scripts/proof/long-command.sh](../scripts/proof/long-command.sh) needs no engine either.
+It runs one command that prints nothing for 330 seconds through each client and each mode at once.
+It does this against a test server, and through a control service.
+The clients are the TypeScript SDK under Node and under Bun, the two Python clients, `boxfork exec` and `boxfork mcp`.
+
+Each command must run one time to its end. `SECONDS_SILENT` gives a different time. CI does not run it, because it takes more than 5 minutes.
+It also runs the Python SDK and the CLI of 0.1.0 and 0.4.1, which it builds from their tags. So a change of the stream cannot break them unseen.
+
+CI runs the tests of the TypeScript SDK under Node 24 only. To run them under another Node on Linux, give its major version to `make test-typescript-linux`:
+
+```sh
+make test-typescript-linux NODE=20
+make test-typescript-linux NODE=26 DOCKER=podman
+```
+
 `ports.sh`, `shell.sh` and `control-cuts.sh` also run through a control service: give them its address as `URL` and its key as `KEY`.
 The script [scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) does this with `CONTROL=yes`.
 It starts a `boxfork-control` with HTTPS in the container of its client, and the API service joins it.
@@ -673,14 +688,14 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 | End | No sandbox, no container and no volume of boxfork are left. The volumes of the earlier build that the last start does not own, the script removes with `docker volume rm`. |
 
 On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
-With the volumes of [decision 44](decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 69 checks passed and none failed on the same machine, also on 14 December 2026.
+With the volumes of [decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 69 checks passed and none failed on the same machine, also on 14 December 2026.
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
 Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
 
 ### What `two-daemons.sh` proves
 
-The script proves that two daemons on one Docker keep to what each one made ([decision 44](decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark)).
+The script proves that two daemons on one Docker keep to what each one made ([decision 45](decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark)).
 The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found that daemon B listed and deleted a volume of daemon A, and the data of A was gone.
 
 | Section | What it proves |
@@ -693,7 +708,7 @@ The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found 
 | A restore | With A stopped, the copy takes over the volume with `--adopt-volume` and reads the file of A. It keeps the volume at a start without the flag. |
 
 On 14 December 2026, on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`, 35 checks passed and none failed.
-The build of `main` before decision 44 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.
+The build of `main` before decision 45 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.
 
 ### When you write a proof script
 

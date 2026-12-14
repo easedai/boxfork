@@ -159,7 +159,7 @@ A copy of a data directory owns no volume of the original. Its log names each vo
 
 In the process isolation mode and on Kubernetes, a volume keeps the name `boxfork-vol-<name>`. The folder of the engine of the process mode is in the data directory.
 The API service on Kubernetes reads only the claims of its release.
-Thus a daemon on these engines owns each volume of boxfork that it finds. See [decision 44](../decisions.md#44-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark).
+Thus a daemon on these engines owns each volume of boxfork that it finds. See [decision 45](../decisions.md#45-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark).
 
 ## Isolation
 
