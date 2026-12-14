@@ -304,8 +304,41 @@ AGENT
 	same "and it is there, with the work in its folder" "$(bx exec "$id" -- cat work/made-by-agent.txt 2>&1)" "agent was here"
 	bx kill "$id" >/dev/null
 
+	echo "== process 9. what a setup with the network starts is gone when the program without it starts"
+	# The setup starts a fork chain that holds a listening socket of the
+	# abstract Unix namespace, which no rule of the mode scopes, and leaves
+	# it running. A run with --no-network removes the sandbox of the setup
+	# before the program starts in a sandbox without the network. A chain
+	# that outlived that removal would keep the network of the setup, and
+	# the program would reach it through the socket.
+	CHAINSETUP=""
+	if [ -n "${CONFINED:-}" ]; then
+		cp "$CONFINED" "$BIN/confined" && chmod 755 "$BIN/confined"
+		SOCK="boxfork-proof-setup-$$"
+		CHAINSETUP="GOMAXPROCS=1 nohup confined chainsock chain.log $SOCK >/dev/null 2>&1 & sleep 1"
+		# chains gives the process IDs of a chain of the setup.
+		chains() {
+			for p in /proc/[0-9]*; do
+				case "$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" in "confined chainsock "*) echo "${p#/proc/}" ;; esac
+			done
+		}
+		bx run --no-network --image process:local --setup "$CHAINSETUP" --dir "$T/project" --rm -- sh -c \
+			"confined dialunix $SOCK; for p in /proc/[0-9]*; do case \"\$(tr '\\0' ' ' <\$p/cmdline 2>/dev/null)\" in 'confined chainsock '*) echo CHAIN_RUNS ;; esac; done" \
+			</dev/null >"$T/out12" 2>"$T/err12"
+		has "the setup ran with a network, and the program runs with none" "$(cat "$T/err12")" "the setup ran with a network; your program runs with none"
+		has "the program cannot reach the socket that the chain of the setup held" "$(cat "$T/out12")" "dialunix: refused"
+		lacks "no process of the chain of the setup runs when the program starts" "$(cat "$T/out12")" "CHAIN_RUNS"
+		same "and none is left after the run" "$(chains | wc -l | tr -d ' ')" "0"
+		# A build that leaves the chain: it is ended here, so that the end
+		# of the proof does not count it again.
+		for p in $(chains); do kill -9 "$p" 2>/dev/null; done
+	else
+		echo "SKIP  no CONFINED: the chain of a setup was not proved"
+	fi
+
 	echo "== process end"
-	for c in $(cache_ids "$MARK") $(cache_ids "$(printf '%s\n%s' process:local "$LINKED" | sha256sum | cut -c1-24)"); do
+	for c in $(cache_ids "$MARK") $(cache_ids "$(printf '%s\n%s' process:local "$LINKED" | sha256sum | cut -c1-24)") \
+		$(cache_ids "$(printf '%s\n%s' process:local "$CHAINSETUP" | sha256sum | cut -c1-24)"); do
 		bx rmsnapshot "$c" >/dev/null
 	done
 	same "no snapshot is left" "$(bx snapshots | tail -n +2 | wc -l | tr -d ' ')" "0"

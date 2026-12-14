@@ -432,7 +432,7 @@ jobs:
         run: |
           docker run --rm --init \
             -v "$GITHUB_WORKSPACE:/w" -w /w \
-            -e BOXFORK=/w/proof/boxfork -e ISOLATION=process \
+            -e BOXFORK=/w/proof/boxfork -e CONFINED=/w/proof/confined -e ISOLATION=process \
             python:3.12-slim sh scripts/proof/run.sh
 
   clusters:

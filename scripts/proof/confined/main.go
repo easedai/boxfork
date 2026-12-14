@@ -41,6 +41,10 @@
 //	                           step and lets the old one end, and adds a line
 //	                           to the file at each step; it runs until it is
 //	                           killed
+//	confined chainsock <path> <name>
+//	                           chain, which first listens on the abstract
+//	                           Unix socket @name and keeps it in each step
+//	confined dialunix <name>   connecting to the abstract Unix socket @name
 //	confined ipc               making System V IPC objects, which outlive
 //	                           the process
 package main
@@ -54,7 +58,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | open <path> <read|write> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports | chain <path> [stubborn] | ipc")
+		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | open <path> <read|write> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports | chain <path> [stubborn] | chainsock <path> <name> | dialunix <name> | ipc")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -128,6 +132,18 @@ func main() {
 			os.Exit(2)
 		}
 		say("chain", chain(args[0], len(args) == 2))
+	case "chainsock":
+		if len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: confined chainsock <path> <name>")
+			os.Exit(2)
+		}
+		say("chainsock", chainSock(args[0], args[1]))
+	case "dialunix":
+		if len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "usage: confined dialunix <name>")
+			os.Exit(2)
+		}
+		say("dialunix", dialUnix(args[0]))
 	case "ipc":
 		if err := makeIPC(); err != nil {
 			say("ipc", err)

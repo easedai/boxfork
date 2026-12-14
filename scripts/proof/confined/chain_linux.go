@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -89,4 +90,28 @@ func makeIPC() error {
 	}
 	fmt.Printf("ipc: made shm %d sem %d msg %d\n", ids[0], ids[1], ids[2])
 	return nil
+}
+
+// chainSock is chain with a listening socket of the abstract Unix
+// namespace, @name, which no folder and no rule of Landlock scopes in the
+// process isolation mode. Each step is a copy of the one before it, so
+// each step holds the socket: it stays open for as long as one step runs.
+// A program of another sandbox that can connect to it reaches a process of
+// this one.
+func chainSock(path, name string) error {
+	ln, err := net.Listen("unix", "@"+name)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	return chain(path, false)
+}
+
+// dialUnix connects to the abstract Unix socket @name.
+func dialUnix(name string) error {
+	c, err := net.DialTimeout("unix", "@"+name, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }

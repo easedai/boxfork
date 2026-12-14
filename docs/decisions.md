@@ -2447,7 +2447,9 @@ The cache was always a snapshot of the setup, so the run with a network and the 
 
 - A first run makes two sandboxes, one after the other.
 - In the process isolation mode the sandboxes share abstract Unix sockets ([security.md](security.md#what-this-mode-does-not-protect)), so "no network" there does not close each channel.
-  In that mode a process of the setup that a chain of forks keeps alive can live past the removal of its sandbox.
-  It lives until the daemon kills each process of the user of that sandbox.
+- In 0.4.1, a process of the setup that a chain of forks kept alive lived past the removal of its sandbox. It kept the network of the setup.
+  [Decision 47](#47-a-sandbox-of-the-process-isolation-mode-ends-with-one-kill-as-its-own-user-and-a-removal-that-leaves-a-process-fails) closes that gap: the removal ends each process of the user with one kill, and it fails while a process is left.
+- The program starts after that removal. Part 9 of the process isolation mode of [run.sh](../scripts/proof/run.sh) proves it.
+  There, a chain of the setup holds an abstract Unix socket. The program finds no process of the chain, and it cannot connect to the socket.
 - The setup has the network. A setup line that you do not trust gets the network for the time of the setup.
 
