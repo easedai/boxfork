@@ -1052,7 +1052,7 @@ echo "== 12a. a program, a directory or a process that the sandbox cannot start"
 # client gets one message of boxfork for each.
 c="$(bx create --timeout 10m)"
 bx shell --no-tty "$c" -- no-such-program-of-boxfork >"$T/out" 2>"$T/err"
-same "a session whose program is not there ends with 1" "$?" 1
+same "a session whose program is not there ends with 127, as a shell gives" "$?" 127
 has "and says so on the error output" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
 same "and writes nothing on the output" "$(cat "$T/out")" ""
 lacks "with no words of the launcher" "$(cat "$T/err")" "guest confine"

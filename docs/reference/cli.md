@@ -577,7 +577,7 @@ The exit status of `boxfork run`:
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
 | The program is not in the sandbox | 127 | `boxfork:` and the program, then `boxfork: the program never started, so nothing of this run is left here`. The run removes the sandbox. |
 | The program cannot be executed: no permission to execute, an interpreter that is not there, another CPU, or a directory to start in that is not there or is a file. Also: the sandbox could not start a process | 126 | `boxfork:` and the cause, then the same line. The run removes the sandbox. |
-| The program is not on the `PATH` of a sandbox of the process isolation mode | 1 | `boxfork:`, the program, and what to install in the container |
+| The program is not on the `PATH` of a sandbox of the process isolation mode | 127 | `boxfork:`, the program, and what to install in the container |
 
 #### A run in the process isolation mode
 
@@ -599,13 +599,13 @@ A run in this mode has these differences, and [cmd/boxfork/run.go](../../cmd/box
   So a recipe has the image `process:local` and no setup line, and the command installs nothing.
 - **The command looks for the program before it copies the project.** It runs `command -v` in the sandbox, as the user of the sandbox.
   A sandbox gets the `PATH` of the daemon.
-  If the program is not there, the command stops with status 1 and removes the sandbox.
+  If the program is not there, the command stops with status 127 and removes the sandbox.
   The message names the program and what to install in the container.
   For a recipe, it gives the setup line of the recipe, for example `npm install -g @anthropic-ai/claude-code@latest`.
 - The command does not look for two programs, and the session finds them itself.
   These are a path with a `/` that does not start at `/`, such as `./run.sh`, which is a program of the project.
   A run whose `--env` gives `PATH` is the second case, because a value of `--env` goes into no other request.
-  A program that the session does not find ends the session with status 1.
+  The daemon refuses a session whose program it does not find, and the run ends with status 127 and removes the sandbox.
 - **The project goes to `work` in the folder of the sandbox.** The folder is the `workdir` of the sandbox, and it is also the home of the program.
   An agent keeps its login and its caches in its home.
   A copy of the project in the folder itself thus mixes the project with those files, and `--out` brings them out.

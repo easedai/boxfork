@@ -349,7 +349,9 @@ func findProgram(ctx context.Context, c *client.Client, id string, sp spec) erro
 			install = fmt.Sprintf("install %s in the container that the daemon runs in, as root, for example with: %s", r.about, r.setup)
 		}
 	}
-	return fmt.Errorf("%s is not on the PATH of the sandbox. In the process isolation mode a sandbox runs the programs of the container that the daemon runs in, and boxfork run installs nothing there: %s. A sandbox gets the PATH of the daemon", shown(name), install)
+	// The status that a shell gives a program that is not there, as for a
+	// program that a session could not start.
+	return saidStatus{fmt.Errorf("%s is not on the PATH of the sandbox. In the process isolation mode a sandbox runs the programs of the container that the daemon runs in, and boxfork run installs nothing there: %s. A sandbox gets the PATH of the daemon", shown(name), install), 127}
 }
 
 // runTimeout is the life that a run asks for when the person gave no

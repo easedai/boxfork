@@ -199,7 +199,7 @@ echo "== 6a. a program or a directory that the sandbox does not have"
 # what a person reads, and they do not go to the output of a program that
 # never ran.
 bx shell --no-tty "$sb" -- no-such-program-of-boxfork >"$T/out" 2>"$T/err"
-same "a session whose program is not there ends with 1" "$?" 1
+same "a session whose program is not there ends with 127, as a shell gives" "$?" 127
 has "and says so on the error output" "$(cat "$T/err")" 'boxfork: the program "no-such-program-of-boxfork" is not in the sandbox'
 same "and writes nothing on the output" "$(cat "$T/out")" ""
 check "with no words of the runtime" sh -c "! grep -q OCI '$T/err'"
@@ -212,7 +212,7 @@ bx exec "$sb" no-such-program-of-boxfork arg 2>"$T/err"
 has "a command whose program is not there names the program" "$(cat "$T/err")" 'the program "no-such-program-of-boxfork" is not in the sandbox'
 n="$(boxes)"
 bx run --no-copy --image ubuntu:24.04 -- no-such-program-of-boxfork >/dev/null 2>"$T/err"
-same "a run whose program is not there ends with 1" "$?" 1
+same "a run whose program is not there ends with 127, as a shell gives" "$?" 127
 has "and says that its program never started" "$(cat "$T/err")" "the program never started"
 check "and leaves no sandbox" until_true 300 sh -c "[ \"\$(docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' ')\" = $n ]"
 

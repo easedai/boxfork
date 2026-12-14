@@ -111,11 +111,17 @@ func (m *Manager) notStartedMsg(id string, why guest.Why, program, dir, words st
 	if program != "" {
 		what = "the program " + strconv.Quote(program)
 	}
-	msg := fmt.Sprintf("the sandbox could not start %s. The engine or the sandbox said: %s", what, sandboxWords(runtimeWords(words)))
+	return m.couldNotStart(what, "The engine or the sandbox said:", runtimeWords(words))
+}
+
+// couldNotStart says that the sandbox could not start what, and why where
+// the words say it. Words about processes or memory are the limit of
+// processes of the sandbox: that is the sentence, and the words follow it.
+func (m *Manager) couldNotStart(what, label, words string) string {
 	if aboutProcesses(words) {
-		msg += fmt.Sprintf(". One cause is a sandbox at its limit of processes (%d)", m.cfg.PidsLimit)
+		return fmt.Sprintf("the sandbox could not start %s: it is at its limit of processes (%d). End some of its processes, or start the daemon with a higher --pids-limit. %s %s", what, m.cfg.PidsLimit, label, sandboxWords(words))
 	}
-	return msg
+	return fmt.Sprintf("the sandbox could not start %s. %s %s", what, label, sandboxWords(words))
 }
 
 // programsOf says where the programs of a sandbox come from, for a program
@@ -234,11 +240,10 @@ func (m *Manager) helperNotStarted(id, words string) error {
 // the helper, and gives it no thread.
 func (m *Manager) helperEnded(id, said string) error {
 	m.cfg.Log.Info("the helper of a sandbox ended before it answered", "id", id, "helper", said)
-	msg := "the helper of the sandbox ended before it started the command. It said: " + sandboxWords(said)
 	if aboutProcesses(said) {
-		msg += fmt.Sprintf(". One cause is a sandbox at its limit of processes (%d)", m.cfg.PidsLimit)
+		return &NotStartedError{Msg: m.couldNotStart("a process", "The helper said:", said), ExitCode: 126}
 	}
-	return &NotStartedError{Msg: msg, ExitCode: 126}
+	return &NotStartedError{Msg: "the helper of the sandbox ended before it started the command. It said: " + sandboxWords(said), ExitCode: 126}
 }
 
 // errNotAFrame is a stream of the helper that starts with something that

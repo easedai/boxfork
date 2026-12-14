@@ -180,7 +180,7 @@ AGENT
 
 	echo "== process 2. an agent that the container does not have"
 	bx run --dir "$T/project" claude </dev/null >"$T/out2" 2>"$T/err2"
-	same "the run ends with status 1" "$?" "1"
+	same "the run ends with status 127, as a shell gives a program that is not there" "$?" "127"
 	has "the message names the program" "$(cat "$T/err2")" '"claude" is not on the PATH of the sandbox'
 	has "and what to install in the container, as root" "$(cat "$T/err2")" "npm install -g @anthropic-ai/claude-code"
 	same "the run said one time that the sandbox shares the kernel" "$(said "$T/err2")" "1"
@@ -627,7 +627,7 @@ check ".git did not come back" [ ! -e "$hostout/.git" ]
 same "nothing was written beside the directory of the work" \
 	"$(ls -A "$T/hostile" | grep -cv '^out$')" "0"
 has "the summary counts the entries that did not come back" "$(cat "$T/err12")" "entries did not come back"
-has "the summary counts the .git that did not come back" "$(cat "$T/err12")" "git repositories did not come back"
+has "the summary counts the .git that did not come back" "$(cat "$T/err12")" "1 git repository did not come back"
 has "the summary names the first entries it left" "$(cat "$T/err12")" "to-etc"
 same "no sequence of a terminal reached the output of boxfork" \
 	"$(grep -c "$(printf '\033')" "$T/err12")" "0"
@@ -750,7 +750,7 @@ printf "#!/bin/sh\necho ran > RAN\n" > /work/m.sh && chmod 755 /work/m.sh
 echo THE_BARE_WORK_IS_MADE' >"$T/out16b2" 2>"$T/err16b2"
 same "the run of a directory of the work with the shape of a repository ends well" "$?" "0"
 same "nothing of it came back" "$(ls -A "$bareout" | wc -l | tr -d ' ')" "0"
-has "the summary says that a repository did not come back" "$(cat "$T/err16b2")" "git repositories did not come back"
+has "the summary says that a repository did not come back" "$(cat "$T/err16b2")" "1 git repository did not come back"
 
 # A repository whose commondir file puts objects and refs in another
 # directory holds the shape of a repository in no single listing. git takes

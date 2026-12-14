@@ -30,7 +30,7 @@ func TestAStreamThatCarriesTheWordsOfTheEngineSaysTheSandboxCouldNotStartAProces
 		if !errors.As(err, &ns) {
 			t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
 		}
-		if !strings.Contains(ns.Msg, `the sandbox could not start a process. The engine or the sandbox said: "procReady not received"`) || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
+		if !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). ") || !strings.HasSuffix(ns.Msg, `The engine or the sandbox said: "procReady not received"`) || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
 			t.Fatalf("%s: %q", what, ns.Msg)
 		}
 	}
@@ -133,7 +133,7 @@ func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *tes
 	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords, Code: 126})
 	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
 	var ns *NotStartedError
-	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `could not start a process. The engine or the sandbox said: "procReady not received"`) {
+	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `could not start a process: it is at its limit of processes (4096). `) || !strings.Contains(ns.Msg, `"procReady not received"`) {
 		t.Fatalf("%v (%T)", err, err)
 	}
 }
@@ -160,7 +160,7 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t
 	} {
 		err := call()
 		var ns *NotStartedError
-		if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `ended before it started the command. It said: "runtime: failed to create new OS thread (have 2 already; errno=11)". One cause is a sandbox at its limit of processes`) || strings.Contains(ns.Msg, "runtime stack") {
+		if !errors.As(err, &ns) || !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). End some of its processes") || !strings.HasSuffix(ns.Msg, `The helper said: "runtime: failed to create new OS thread (have 2 already; errno=11)"`) || strings.Contains(ns.Msg, "runtime stack") {
 			t.Errorf("%s: %v (%T)", what, err, err)
 		}
 	}

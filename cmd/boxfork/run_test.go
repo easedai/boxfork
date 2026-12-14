@@ -429,8 +429,9 @@ func TestRunInTheProcessModeSaysWhichProgramIsMissing(t *testing.T) {
 				s.own = map[string]bool{"cd": true}
 			})
 			o := c.run(append([]string{"run", "--dir", project(t)}, tc.args...)...)
-			if o.status != 1 {
-				t.Fatalf("status %d, want 1\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)
+			// 127, the status that a shell gives a program that is not there.
+			if o.status != 127 {
+				t.Fatalf("status %d, want 127\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(o.stderr, want) {

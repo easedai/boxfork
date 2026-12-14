@@ -1957,7 +1957,7 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 
 - The CLI reads the isolation from `GET /v1/info`. In the process isolation mode a recipe gets the image `process:local` and no setup line.
 - The agent is a program of the container. Before the setup and the copy, the command runs `command -v` in the sandbox, as its user.
-  If the program is not there, the command stops with status 1 and removes the sandbox.
+  If the program is not there, the command stops with status 127, as a shell gives, and removes the sandbox. Before 0.5.0 the status was 1.
   The message names the program and what to install in the container: for a recipe, its setup line.
 - The project goes to `work` in the folder of the sandbox, which the sandbox reports as `workdir`.
   The session starts there, and `--out`, the end of the run and the printed `boxfork cp` read it.
