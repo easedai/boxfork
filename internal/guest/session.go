@@ -82,14 +82,6 @@ const (
 	sessionEndWait = 5 * time.Second
 )
 
-// endOfInput is what the helper types at a dead terminal: the line kill
-// character, Ctrl-U, and the end-of-file character, Ctrl-D, as a terminal
-// has them unless a program changed them. The first drops a line that the
-// person did not finish, as Linux drops it at a hangup, so nothing runs that
-// the person did not send. The second ends the read of a terminal and of
-// readline on an empty line.
-var endOfInput = []byte{0x15, 0x04}
-
 // sessionSpecEnv carries the spec into the second image of the helper: see
 // runSession.
 const sessionSpecEnv = "BOXFORK_SESSION_SPEC"
@@ -426,16 +418,16 @@ func (l *sessionLink) endAll(prog *sessionProg) {
 		case <-time.After(leaderWait):
 		}
 		// The terminal is dead from here, as on Linux. Linux ends a read of
-		// a terminal whose far end closed, and the terminal of gVisor does
-		// not: so a program that still reads it, such as a nested shell whose
-		// job the hangup ended, or one that ignores SIGHUP, gets endOfInput
-		// first. Not before the program ended or the bound passed: a shell
-		// that read it before its SIGHUP would end without passing SIGHUP to
-		// its jobs.
-		prog.in.Write(endOfInput)
-		// A program of its own that still runs gets a moment to read it before
-		// the end of the helper closes the terminal: Linux drops what a
-		// terminal holds when its far end closes.
+		// a terminal whose far end closed, and the terminal of gVisor ends
+		// only a read that waited at the close: a program that reads it later,
+		// such as a nested shell whose job the hangup ended, or one that
+		// ignores SIGHUP, would wait for good. See endTypedInput. Not before
+		// the program ended or the bound passed: a shell that read the end
+		// before its SIGHUP would end without passing SIGHUP to its jobs.
+		endTypedInput(prog.term, prog.replica)
+		// A program of its own that still runs gets a moment to read the end
+		// before the end of the helper closes the terminal: Linux drops what
+		// a terminal holds when its far end closes.
 		select {
 		case <-prog.ended:
 		case <-time.After(drainGrace):
@@ -491,8 +483,9 @@ type sessionProg struct {
 	in   *os.File
 	outs []output
 	// term is the terminal of the program, which is in as well; nil
-	// without one.
-	term *os.File
+	// without one. replica is the path of the end that the program has.
+	term    *os.File
+	replica string
 	// pid is the program's, which leads its process group, and on a
 	// terminal its session. proc signals it only while it was not
 	// collected; lead keeps the rules of its terminal.
@@ -521,6 +514,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 		cmd.SysProcAttr = terminalAttr()
 		err = cmd.Start()
+		replica := slave.Name()
 		slave.Close()
 		if err != nil {
 			master.Close()
@@ -531,7 +525,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		// The program has its terminal once it started: the child of the
 		// fork takes it before it runs the program.
 		lead := &termLeader{t: terminal{dir: "/proc", sid: pid, tty: ttyOf("/proc", pid), self: os.Getpid()}}
-		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
+		return &sessionProg{in: master, term: master, replica: replica, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {

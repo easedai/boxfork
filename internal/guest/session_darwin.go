@@ -46,3 +46,13 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// getAttr asks for the attributes of a terminal.
+const getAttr = syscall.TIOCGETA
+
+// dropInput drops what a terminal holds for the program that reads it:
+// TIOCFLUSH with FREAD.
+func dropInput(fd uintptr) error {
+	fread := int32(1)
+	return ioctl(fd, syscall.TIOCFLUSH, unsafe.Pointer(&fread))
+}

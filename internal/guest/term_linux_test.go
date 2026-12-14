@@ -230,44 +230,78 @@ func TestTheLeaderOfATerminalContinuesAProgramThatAStopOfTheTerminalStopped(t *t
 	waitFor(t, log, "after", time.Second)
 }
 
-// On Kubernetes the helper holds the far end of the terminal, and the end of
-// its engine ends it: a program that ignores SIGHUP and reads its terminal
-// reads its end within leaderWait, as on Linux. The terminal of gVisor does
-// not end a read when its far end closes, so the helper first types the line
-// kill and the end-of-file characters. The program here reads its terminal
-// raw, and sees both.
-func TestASessionOnATerminalGivesItsReaderTheEndWhenItsEngineGoesAway(t *testing.T) {
+// On Kubernetes the helper holds the far end of the terminal. When its
+// engine goes away, a program in raw mode that ignores SIGHUP gets no byte
+// that the person did not type: the helper types nothing into such a
+// terminal. It gave such a program Ctrl-U and Ctrl-D as keys.
+func TestARawReaderGetsNoByteWhenTheEngineGoesAway(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; stty raw -echo; echo up >` + log + `; c=$(dd bs=1 count=2 2>/dev/null | od -An -c); echo "got:$c" >>` + log},
-		Env:  map[string]string{SessionMark: TermMark + "closes"},
+		Argv: []string{"sh", "-c", `trap '' HUP; stty raw -echo; echo up >` + log + `; c=$(dd bs=1 count=2 2>/dev/null | od -An -c); echo "got:$c." >>` + log},
+		Env:  map[string]string{SessionMark: TermMark + "raw"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
 	waitFor(t, log, "up", 5*time.Second)
 	d.in.Close()
-	if got := waitFor(t, log, "got:", leaderWait+time.Second); !strings.Contains(got, "025 004") {
-		t.Fatalf("the program read %q, want the line kill and the end-of-file characters", got)
-	}
 	d.waitEnd(sessionEndWait)
+	if got := waitFor(t, log, "got:", 5*time.Second); !strings.Contains(got, "got:.") {
+		t.Fatalf("the program read %q, want no byte", got)
+	}
 }
 
-// A line that the person typed but did not send does not run when the
-// session ends, as on Linux: a program that reads the terminal reads its end
-// and not the line.
+// A line that the person typed and did not send never reaches the program
+// when the session ends, also on a terminal without a line kill character,
+// as the terminal of gVisor is: the helper drops it, as a hangup of Linux
+// does. A program in canonical mode that ignores SIGHUP then reads the end
+// of its input before the helper ends. On gVisor, Ctrl-U of the helper did
+// not drop the line, and Ctrl-D gave the program "partial-two" and 0x15.
 func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "log")
+	dir := t.TempDir()
+	file, log := filepath.Join(dir, "file"), filepath.Join(dir, "log")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; IFS= read -r line; echo "read:$line." >>` + log},
+		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; cat >` + file + `; echo "ended:$?" >>` + log},
 		Env:  map[string]string{SessionMark: TermMark + "unsent"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
 	waitFor(t, log, "up", 5*time.Second)
-	d.send(FrameStdin, []byte("touch half-typed"))
+	d.send(FrameStdin, []byte("line one\n"))
+	waitFor(t, file, "line one\n", 5*time.Second)
+	d.send(FrameStdin, []byte("partial-two"))
+	time.Sleep(200 * time.Millisecond)
 	d.in.Close()
-	if got := waitFor(t, log, "read:", leaderWait+time.Second); !strings.Contains(got, "read:.") {
-		t.Fatalf("the program read %q, want the end of its terminal and no line", got)
-	}
 	d.waitEnd(sessionEndWait)
+	// The read ended before the helper did: the helper ends the terminal
+	// only after its program.
+	if got, _ := os.ReadFile(log); !strings.Contains(string(got), "ended:0") {
+		t.Fatalf("the log of the program holds %q when the helper ended, want the end of cat", got)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "line one\n" {
+		t.Fatalf("cat wrote %q, want only the line that was sent", got)
+	}
+}
+
+// A shell that ignores SIGHUP does not run a command that the person typed
+// and did not send.
+func TestACommandThatWasNotSentDoesNotRunWhenTheEngineGoesAway(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; exec dash -i`},
+		Env:  map[string]string{SessionMark: TermMark + "unsentcmd"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	waitFor(t, log, "up", 5*time.Second)
+	d.send(FrameStdin, []byte("touch "+filepath.Join(dir, "x")))
+	time.Sleep(200 * time.Millisecond)
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	time.Sleep(time.Second)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "x") {
+			t.Fatalf("the shell ran the command that was not sent: %q is there", e.Name())
+		}
+	}
 }
 
 // exitWithin reads frames to the exit frame within limit, and gives the
