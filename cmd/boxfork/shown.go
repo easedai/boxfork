@@ -32,6 +32,19 @@ import (
 // the person or write a line that reads as a line of boxfork.
 func shown(s string) string { return strconv.Quote(s) }
 
+// oneLine is shown for a message that may hold text of the sandbox: a
+// message that is one line of characters, which cannot end the line of
+// boxfork or act on the terminal, is printed as it is, and every other one
+// is quoted whole. The daemon puts the name of a program or a directory in
+// quotation marks itself, and a second quotation would put a backslash
+// before each of them.
+func oneLine(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool { return hidden(r) || r == '\n' || r == '\t' }) >= 0 {
+		return shown(s)
+	}
+	return s
+}
+
 // fromSandbox makes an error of the daemon or of the helper safe to print:
 // its text holds a path, and that path came from the sandbox.
 func fromSandbox(err error) string { return shown(err.Error()) }

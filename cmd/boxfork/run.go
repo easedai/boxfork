@@ -793,6 +793,11 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			}
 			// The snapshot of a setup that finished is a whole cache, and
 			// the next run of the same setup uses it.
+			var apiErr *client.Error
+			if errors.As(ran, &apiErr) && apiErr.Code == sandbox.CodeNotStarted {
+				// The daemon says what is missing; that is no refusal.
+				return fmt.Errorf("%w\nboxfork: the program never started, so nothing of this run is left here", ran)
+			}
 			return fmt.Errorf("the session of the program was refused: %w", ran)
 		}
 		// The program never ended by itself: the session was cut short, or
@@ -1012,7 +1017,7 @@ func doSetup(ctx context.Context, c *client.Client, id, line string) error {
 	case exit.Error != "":
 		// The text of the daemon holds a path, and that path came from the
 		// sandbox: shown, its control characters cannot move the cursor.
-		return errors.New("the setup could not be started: " + shown(exit.Error))
+		return errors.New("the setup could not be started: " + oneLine(exit.Error))
 	case exit.TimedOut:
 		return errors.New("the setup was killed when its timeout ran out")
 	case exit.Signal != "":

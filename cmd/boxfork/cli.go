@@ -355,7 +355,7 @@ func init() {
 			case exit.Error != "":
 				// The text of the daemon holds a path, and that path came
 				// from the sandbox.
-				return errors.New("the command could not be started: " + shown(exit.Error))
+				return errors.New("the command could not be started: " + oneLine(exit.Error))
 			case exit.TimedOut:
 				fmt.Fprintln(os.Stderr, "boxfork: the command was killed when its timeout ran out")
 				return exitError(124)
