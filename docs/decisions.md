@@ -2394,12 +2394,12 @@ It signalled a group by its number. A shell that takes the terminal back before 
 |---|---|---|---|
 | A nested shell in the foreground, under `sh -c`, `python3` or `su`, and the client goes away | The job in the foreground and the nested shell end. The job in the background of the nested shell runs on. | Under gVisor, each process ran on | As on Linux, on Docker with gVisor, at the trusted level, in the process mode and on Kubernetes |
 | A shell that ignores `SIGHUP`, and the client goes away | The shell reads the end of the terminal and ends | On Docker, the shell and the helper stayed for good | As on Linux. On Docker it ends within 2 seconds. |
-| `Ctrl-Z` at a program that the session starts, not a shell | The stop is dropped | At the trusted level, the program stayed stopped | The program runs to its end |
+| `Ctrl-Z` at a program that the session starts, not a shell | The stop is dropped | On Docker, with gVisor and at the trusted level, the program stayed stopped | The program runs to its end |
 | A shell exits while a job in its background writes each 100 ms | The session ends | In the process mode, the client waited for good | The session ends within 1 second |
 | The number of a foreground group that ended belongs to a new process | It gets nothing | At the trusted level, it got `SIGHUP` in 3 of 3 runs | It got nothing in 20 of 20 runs |
 
 `su` cannot change the user at the trusted level, which has no capabilities, so that case ran under gVisor only.
-`scripts/proof/shell.sh` holds these cases with 33 checks, on Docker with gVisor, in the process mode and on Kubernetes.
+`scripts/proof/shell.sh` holds these cases, on Docker with gVisor, in the process mode and on Kubernetes.
 
 **Reason.**
 
