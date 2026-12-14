@@ -428,7 +428,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	httpSrv := &http.Server{Handler: srv.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	httpSrv := &http.Server{Handler: srv.Handler(), BaseContext: srv.BaseContext, TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
 	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "allow_trusted", *allowTrusted, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir, "mark", mgr.Mark())
 	if tlsConf == nil && !isLoopback(ln.Addr().String()) {
@@ -473,7 +473,10 @@ func serve(args []string) error {
 	// Sandboxes are left running: they are recorded and picked up again on
 	// the next start. Only the API stops.
 	log.Info("shutting down; sandboxes keep running")
-	if err := stopServing(stopGrace, mgr.EndSessions, httpSrv.Shutdown); err != nil {
+	// A request that outlasts the grace is ended and answered with
+	// daemon_stopping, so that its client can say why it ended.
+	shutdown := func(ctx context.Context) error { return srv.Shutdown(ctx, httpSrv) }
+	if err := stopServing(stopGrace, mgr.EndSessions, shutdown); err != nil {
 		httpSrv.Close()
 	}
 	return nil
