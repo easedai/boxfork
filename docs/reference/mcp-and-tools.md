@@ -793,7 +793,7 @@ An empty cell means that the code does not make the answer certain. Then call `s
 | `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument`, `io_error` | A file operation failed in the sandbox. | | Correct the path, or read the text. |
 | `timed_out` | The time limit of `sandbox_exec` killed the command. | No. The command ran until the time limit. | Run it again with `background` set to `true`, and read its log. |
 | `daemon_stopping` | The daemon stopped while the call ran, and it ended the work of the call. It waits 5 seconds for a call before it does that. The sandboxes keep running. | | Call the tool again once the daemon runs. Before a call that changes something, call `sandbox_list` or read the file. |
-| `failed` | A different failure. For example, the sandbox cannot start the command. | | Read the text. |
+| `failed` | A different failure. For example, the helper cannot start the command in its `cwd`, or the sandbox did not start the helper of boxfork. | | Read the text. |
 | `unreachable` | Session only: the daemon does not answer. | | Tell the person. The daemon must run before a tool can work. |
 | a code of the HTTP API | Session only: the daemon refused the HTTP request, for example with `unauthorized` or `too_large`. The text starts with `The boxfork daemon refused the call:`. | As the table of [http-api.md](http-api.md#errors) says for the code. | As the table of [http-api.md](http-api.md#errors) says for the code. |
 
@@ -919,7 +919,15 @@ The result of a command without `background`:
 | `output_file` | The path of the file with all of the output. Present only when the tool cut the output. |
 
 When the command ran, `is_error` is `true` only if the time limit killed it. The code is then `timed_out`.
-If the sandbox cannot start the command, the result is `failed` with the text `The command could not be started:` and the reason.
+
+If the helper cannot start the command, the result is `failed` with the text `The command could not be started:` and the sentence of the helper.
+For a `cwd` that is not there, the sentence is `the directory "/src" is not in the sandbox; make it first, or start in a directory that the sandbox has`.
+[The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
+The tool runs `command` with a shell, so the shell finds the program.
+A program that no directory of the `PATH` holds thus gives `exit_code` 127, and the words of the shell in `stderr`.
+
+The sandbox can fail to start the helper of boxfork, for example at its limit of processes.
+The result is then `failed` with `The call failed:` and the message of `not_started`.
 
 Example arguments and result text:
 
