@@ -138,7 +138,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET "+join.Path, s.join)
-	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, api.RequireKey(s.Key, wrongKey, h)) }
+	keys := api.NewKeyCheck(s.Key, wrongKey, s.Log)
+	route := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, keys.Require(h)) }
 	route("GET /v1/clusters", s.clusters)
 	route("GET /v1/info", s.info)
 	route("GET /v1/gpus", s.gpus)

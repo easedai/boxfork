@@ -533,6 +533,32 @@ func TestALostCluster(t *testing.T) {
 	_ = a
 }
 
+// The control service logs the wrong keys that it refuses, in its own log,
+// with the address and without the key.
+func TestTheControlServiceLogsAWrongKey(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	hub := join.NewHub(nil)
+	t.Cleanup(hub.Close)
+	var log bytes.Buffer
+	rt := &router.Server{Store: st, Hub: hub, Key: controlKey, Version: "test", Log: slog.New(slog.NewTextHandler(&log, nil))}
+	req := httptest.NewRequest("GET", "/v1/sandboxes", nil)
+	req.RemoteAddr = "192.0.2.7:5000"
+	req.Header.Set("X-API-Key", "abx_wrong_wrong_wrong")
+	rec := httptest.NewRecorder()
+	rt.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "is not the key of this control service") {
+		t.Fatalf("a wrong key got %d %s", rec.Code, rec.Body)
+	}
+	text := log.String()
+	if !strings.Contains(text, `msg="requests with a wrong API key were refused" count=1 last_from=192.0.2.7:5000`) || strings.Contains(text, "abx_") {
+		t.Fatalf("the log of the control service after a wrong key:\n%s", text)
+	}
+}
+
 func TestKeysAndTokens(t *testing.T) {
 	ctl, _, _ := two(t, options{})
 	for _, key := range []string{"", apitest.Key, "abx_wrong_wrong_wrong"} {
