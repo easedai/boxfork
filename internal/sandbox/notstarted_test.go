@@ -481,3 +481,52 @@ func TestABridgeWithNoAnswerOfItsHelperIsAHelperThatDidNotStart(t *testing.T) {
 		}
 	}
 }
+
+// A first answer or frame that is not one of the helper, though it starts
+// as one, is a helper that did not start: the words of the sandbox in it
+// are said, cleaned, and the answer is not a failure of the daemon.
+func TestAFirstAnswerThatIsNotJSONIsAHelperThatDidNotStart(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var badStart bytes.Buffer
+	guest.WriteFrame(&badStart, guest.FrameStarted, []byte("{\"pid\":\x1b[31m"))
+	for what, tc := range map[string]struct {
+		out  []byte
+		call func() error
+	}{
+		"a file call": {[]byte("{\"ok\":\"\x1b]0;x\"\n"), func() error { _, err := e.m.Stat(context.Background(), sb.ID, "/x"); return err }},
+		"a command": {badStart.Bytes(), func() error {
+			_, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "true"}, nil, 1<<20)
+			return err
+		}},
+	} {
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(bytes.NewReader(tc.out)) }
+		err := tc.call()
+		var ns *NotStartedError
+		if !errors.As(err, &ns) || unclean(ns.Msg) != "" {
+			t.Errorf("%s: %v (%T), want a clean NotStartedError", what, err, err)
+		}
+	}
+}
+
+// A program that the kernel did not start for want of a process names the
+// limit of processes of the sandbox, on each connection.
+func TestACommandRefusedForWantOfAProcessNamesTheLimit(t *testing.T) {
+	var exit bytes.Buffer
+	p, _ := json.Marshal(guest.Exit{ExitCode: 126, Error: `the program "true" could not start: resource temporarily unavailable`})
+	guest.WriteFrame(&exit, guest.FrameExit, p)
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{})
+		e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
+			if len(spec.Argv) > 1 && spec.Argv[1] == "serve" {
+				return keptSaying(exit.Bytes(), "")
+			}
+			return fakeHelper(bytes.NewReader(exit.Bytes()))
+		}
+		res, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Argv: []string{"true"}}, nil, 1<<20)
+		if err != nil || res.ExitCode != 126 || !strings.HasPrefix(res.Error, `the program "true" could not start: resource temporarily unavailable. The sandbox is at its limit of processes (4096)`) {
+			t.Errorf("kept %v: %+v, %v", idle == 0, res, err)
+		}
+	}
+}

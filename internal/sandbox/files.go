@@ -86,10 +86,12 @@ func (m *Manager) answerOf(id string, stream *engine.ExecStream, r *bufio.Reader
 // whole answer is a *guest.NoFrame.
 func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
 	line, err := readLine(r, maxAnswer)
-	if err == nil && line[0] != '{' {
-		err = errors.New("the answer is not one of the helper")
+	var h guest.FSHeader
+	if err == nil {
+		err = json.Unmarshal(line, &h)
 	}
 	if err != nil && err != errAnswerTooLarge && !errors.Is(err, ErrReset) {
+		// No whole answer of the helper came first.
 		return guest.FSHeader{}, &guest.NoFrame{Said: line[:min(len(line), 4<<10)], Err: err}
 	}
 	if errors.Is(err, errAnswerTooLarge) {
@@ -100,10 +102,6 @@ func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) 
 	}
 	if err != nil {
 		return guest.FSHeader{}, err
-	}
-	var h guest.FSHeader
-	if err := json.Unmarshal(line, &h); err != nil {
-		return guest.FSHeader{}, fmt.Errorf("bad answer from the sandbox helper: %s", quoted(err.Error()))
 	}
 	if !h.OK {
 		return h, &FSError{Code: h.Code, Message: fileMessage(h.Message)}

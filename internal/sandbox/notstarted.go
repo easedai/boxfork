@@ -200,7 +200,13 @@ func (m *Manager) commandFailed(id string, spec guest.RunSpec, e guest.Exit) str
 	if e.Error == "" {
 		return "the command could not be started"
 	}
-	return fromSandbox(e.Error)
+	msg := fromSandbox(e.Error)
+	if aboutProcesses(e.Error) {
+		// The kernel refused the start for want of a process: the words
+		// are about it, and the sentence names the limit.
+		msg += fmt.Sprintf(". The sandbox is at its limit of processes (%d): end some of its processes, or start the daemon with a higher --pids-limit", m.cfg.PidsLimit)
+	}
+	return msg
 }
 
 // programsOf says where the programs of a sandbox come from, for a program

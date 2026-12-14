@@ -98,8 +98,16 @@ func (p *Process) Next() (Event, error) {
 			err = guest.First(p.out, func(r io.Reader) error {
 				var rerr error
 				typ, payload, rerr = guest.ReadFrame(r)
-				if rerr == nil && !guest.FromHelper(typ) {
+				switch {
+				case rerr != nil:
+				case !guest.FromHelper(typ):
 					rerr = fmt.Errorf("the first frame has the type %#x", typ)
+				case typ == guest.FrameStarted || typ == guest.FrameExit:
+					// The first frame of a command says that it started, or
+					// how it ended: a frame of the helper is JSON there.
+					if !json.Valid(payload) {
+						rerr = errors.New("the first frame is not JSON")
+					}
 				}
 				return rerr
 			})
