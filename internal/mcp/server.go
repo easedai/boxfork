@@ -356,7 +356,7 @@ func (s *Server) one(ctx context.Context, raw []byte, to answer) {
 			"cacheScope": "public",
 		}), nil))
 	case "tools/list":
-		to(envelope(msg.ID, s.result(map[string]any{"tools": described(s.Session.Offered(ctx)), "ttlMs": 3600000, "cacheScope": "public"}), nil))
+		s.list(ctx, msg.ID, to)
 	case "tools/call":
 		s.call(ctx, msg, to)
 	default:
@@ -399,6 +399,17 @@ func (s *Server) notified(msg message) {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// list answers tools/list on its own goroutine. The list can wait for the
+// daemon, and ping and the end of the input must not wait with it. At the
+// end of the input it is answered all the same, as a call is.
+func (s *Server) list(ctx context.Context, id json.RawMessage, to answer) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		to(envelope(id, s.result(map[string]any{"tools": described(s.Session.Offered(ctx)), "ttlMs": 3600000, "cacheScope": "public"}), nil))
+	}()
 }
 
 // call runs a tool on its own goroutine, so that a long command does not hold
