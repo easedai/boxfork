@@ -128,13 +128,13 @@ The HTTP API, a terminal session and the CLI give the same number for the same c
 | 127 | A path names a program that is not there. The path is absolute or relative. | `the program "./run.sh" is not in the sandbox` |
 | 126 | The program has no permission to execute. | `the program "./build.sh" is in the sandbox, but it is not executable: it has no permission to execute` |
 | 126 | The program is a directory. | `"/tmp" is a directory and not a program` |
-| 126 | The program is for another CPU. | `the program "./tool" is for the CPU amd64, and the sandbox runs on arm64` |
-| 126 | The program is a script, and its interpreter is not there. A script that starts with `#!/usr/bin/env python3`, where no directory of the `PATH` holds `python3`, is the same case. | `the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. For `env`, the sentence names `"python3"`. |
+| 126 | The program is for another CPU, and the machine has no emulator for that CPU. | `the program "./tool" is for the CPU amd64, and the sandbox runs on arm64` |
+| 126 | The program is a script, and the interpreter that its first line names is not there. | `the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox` |
 | 126 | The working directory is not there. | `the directory "/src" is not in the sandbox; make it first, or start in a directory that the sandbox has` |
 | 126 | The working directory is a file. | `"/src" is a file and not a directory, so the program cannot start in it` |
 | 126 | The user of the program cannot enter the working directory. The sentence names the user. | `the program cannot start in the directory "/root/work": the user "ubuntu" may not enter it (permission denied)` |
 | 126 | In the process isolation mode, the working directory is below the folder of the engine, and it is not the folder of the sandbox or one of its volumes. | A session gives `the program "ls" cannot start in the directory "<directory>": permission denied`. A command gives `entering <directory> to start in it: permission denied`. |
-| 126 | The kernel refused the program, or its working directory, for a different cause. | `the program "./long.sh" could not start:` and the words of the kernel. For the directory: `the program "ls" cannot start in the directory "/src":` and the words of the kernel. An example is a `#!` line that is longer than 256 bytes. The helper reads 256 bytes, and it does not name an interpreter from a part of a line. |
+| 126 | The kernel refused the program, or its working directory, for a different cause. | `the program "./long.sh" could not start:` and the words of the kernel. For the directory, a session gives `the program "ls" cannot start in the directory "/src":` and the words of the kernel. An example is a `#!` line that is longer than 256 bytes. The helper reads 256 bytes, and it does not name an interpreter from a part of a line. |
 
 The words after `is not in the sandbox:` tell where to get the program:
 
@@ -158,6 +158,8 @@ Rules:
 - A program that ran and ended with 127 or 126 gives the same status. The status alone does not say that a program did not start: only the sentence of boxfork says it.
   A program can write each sentence and end with each status, so the daemon does not read the output or the status of a program.
 - `sandbox_exec` and a command of one argument, such as `boxfork exec sbx 'make all'`, run a shell. The shell finds the program, so a program that is not there gets 127 and the words of the shell.
+- A script whose first line is `#!/usr/bin/env python3` starts `env`, and `env` then looks for `python3` on the `PATH`.
+  If `env` does not find it, `env` writes its own words and ends with 127. The helper sees a program that started, so it writes no sentence.
 - A sandbox that an earlier build started keeps the helper of that build.
   Its commands give 127 for each cause, with the words of that helper.
   Its terminal sessions on Docker start without the helper, so the engine gives its own words and its own status, for example `OCI runtime exec failed: ...`.
