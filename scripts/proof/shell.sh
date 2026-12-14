@@ -10,10 +10,11 @@
 # program, also while the program writes to its error output; an image
 # without tr and without grep gets the hangup all the same; a restart of
 # the daemon leaves no program of a session, and keeps a job that a session
-# left in the background; a paste of one mebibyte arrives whole; and a
-# client that reads slowly keeps its output and its exit status. Each check
-# reads what a user sees. The docker command then makes sure of the state
-# from the outside.
+# left in the background; the end of a session on a terminal follows the
+# rules of a terminal of Linux for the jobs of its shell (decision 44); a
+# paste of one mebibyte arrives whole; and a client that reads slowly keeps
+# its output and its exit status. Each check reads what a user sees. The
+# docker command then makes sure of the state from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh shell.sh
 #
@@ -28,7 +29,9 @@
 # established TCP connections of the daemon's own port as "ss -tno" prints
 # them; the default runs ss on this machine, for the port of URL.
 # scripts/proof/k8s-sessions.sh runs this script against an API service on
-# Kubernetes.
+# Kubernetes. ONLY=terminal runs the checks of the end of a session on a
+# terminal alone, which need neither docker nor kubectl: the process
+# isolation mode has no container to look into.
 # Needs the boxfork command, python3, curl, and docker or kubectl. Set PY to
 # run python3 in another way, for example in a container on a machine that
 # has none. Exits 1 if a check failed.
@@ -161,6 +164,85 @@ pty() {
 }
 # ptyfield <key>: the value of a line of the last pty check
 ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
+
+# terminal_rules: the end of a session on a terminal follows the rules of a
+# terminal of Linux (decision 44), on each engine. The shell of the session
+# has jobs: sleep 6101 in the background, 6102 under nohup, 6103 in a
+# session of its own, 6104 that it disowned, 6105 in the foreground, and
+# 6106 stopped. Each check reads through boxfork exec which of them run, so
+# it reads the same on Docker, on Kubernetes and in the process isolation
+# mode.
+#
+# The defects this proves: under gVisor, and on Kubernetes, the foreground
+# of a shell that was killed kept the terminal and ran on, and a stopped job
+# stayed stopped for good; the hangup of a client that went away ended the
+# jobs that a person kept on purpose; and in the process isolation mode the
+# shell was killed before it could pass the hangup to its jobs, and a shell
+# that exited with a job in the background left its client waiting.
+terminal_rules() {
+	tr_sb="$(bx create --timeout 15m)"
+	# tr_runs <length>: whether the sleep of that length runs in the sandbox.
+	tr_runs() {
+		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do tr "\0" " " <"$d/cmdline" 2>/dev/null; echo; done' 2>/dev/null |
+			grep -qx "sleep $1 *"
+	}
+	tr_stopped() { ! tr_runs "$1"; }
+	tr_clean() {
+		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do case "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" in "sleep 610"?" ") kill -9 "${d#/proc/}";; esac; done' >/dev/null 2>&1
+	}
+	if pty jobs_exit "$tr_sb"; then
+		same "a shell on a terminal that exits ends its session (status 0)" "$(ptyfield status)" 0
+		sleep 3
+		check "a job in the background of the shell runs on after its exit, as on Linux" tr_runs 6101
+		check "a job under nohup runs on after the exit" tr_runs 6102
+		check "a job in a session of its own (setsid) runs on after the exit" tr_runs 6103
+		check "a job that the shell disowned runs on after the exit" tr_runs 6104
+	else
+		bad "a shell with jobs could not exit on a terminal"
+	fi
+	tr_clean
+	if pty jobs_gone "$tr_sb"; then
+		check "the program in the foreground gets the hangup when the client goes away" until_true 150 tr_stopped 6105
+		check "a job in the background gets it from its shell" until_true 150 tr_stopped 6101
+		sleep 3
+		check "a job under nohup runs on after the client went away" tr_runs 6102
+		check "a job in a session of its own (setsid) runs on after the client went away" tr_runs 6103
+		check "a job that the shell disowned runs on after the client went away" tr_runs 6104
+	else
+		bad "a session with jobs could not lose its client"
+	fi
+	tr_clean
+	if pty jobs_shellkill "$tr_sb"; then
+		same "the client gets the status of the killed shell" "$(ptyfield status)" 137
+		check "the program in the foreground gets SIGHUP when the shell under it is killed" until_true 150 tr_stopped 6105
+		check "a stopped job gets SIGHUP and SIGCONT when nothing is left to continue it" until_true 150 tr_stopped 6106
+		sleep 3
+		check "a job in the background runs on after its shell was killed" tr_runs 6101
+		check "a job under nohup runs on after its shell was killed" tr_runs 6102
+		check "a job in a session of its own runs on after its shell was killed" tr_runs 6103
+		check "a job that the shell disowned runs on after its shell was killed" tr_runs 6104
+	else
+		bad "the shell of a session with jobs could not be killed"
+	fi
+	tr_clean
+	bx kill "$tr_sb" >/dev/null
+}
+
+# ONLY=terminal runs terminal_rules alone, for a daemon of the process
+# isolation mode, which has no container for the other checks to look into.
+if [ "${ONLY:-}" = terminal ]; then
+	echo "== the end of a session on a terminal, alone"
+	terminal_rules
+	if [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]; then
+		pass "no sandbox is left"
+	else
+		bad "no sandbox is left: $(bx ls 2>&1 | tail -n +2 | tr '\n' ' ')"
+	fi
+	rm -rf "$T"
+	echo "== done, $FAILS failed"
+	[ "$FAILS" = 0 ] || exit 1
+	exit 0
+fi
 
 echo "== start"
 check "no sandbox of boxfork runs on $PLATFORM" [ "$(boxes)" = 0 ]
@@ -527,6 +609,9 @@ if [ -n "$RESTART" ]; then
 else
 	echo "SKIP  a job in the background across a restart: give RESTART"
 fi
+
+echo "== 10e. the end of a session on a terminal follows the rules of a terminal"
+terminal_rules
 
 echo "== 11. what the daemon refuses"
 paused="$(bx create --timeout 15m)"

@@ -8,7 +8,8 @@
 #     python3 -I shell_pty.py <check> <sandbox>
 #
 # The checks are size, notty, errfile, closedout, resize, winch, interrupt,
-# restore, exitcode and killed. The client runs in a session of its own with the pseudo-terminal
+# restore, exitcode, killed, jobs_exit, jobs_gone and jobs_shellkill. The
+# client runs in a session of its own with the pseudo-terminal
 # as its controlling terminal, as it does for a person, so a change of the
 # size gives it SIGWINCH from the kernel.
 #
@@ -445,7 +446,78 @@ def check_closed_output(sandbox):
                 os.close(fd)
 
 
+def in_sandbox(sandbox, script):
+    """Run a line of sh in the sandbox with boxfork exec, past the session."""
+    return subprocess.run([BOXFORK, "exec", sandbox, script], capture_output=True, text=True, timeout=WAIT).stdout
+
+
+# The command lines of the processes of the sandbox, one a line. The text of
+# this line holds no number of a job, so it never lists itself as one.
+LISTING = 'for d in /proc/[0-9]*; do tr "\\0" " " <"$d/cmdline" 2>/dev/null; echo; done'
+
+
+def check_jobs(sandbox, end):
+    """The jobs of a shell at the end of a session on a terminal.
+
+    The shell starts a job in the background, one under nohup, one in a
+    session of its own with setsid, and one that it disowns, each a sleep of
+    its own length. For the ends other than "exit", a sleep runs in the
+    foreground as well, and for "shellkill" a stopped job waits too. Then:
+
+      exit       the shell exits
+      gone       the client goes away: a kill of the client, as a closed
+                 window, a lost connection or a stop of the daemon ends it
+      shellkill  the shell is killed from outside the session
+
+    shell.sh reads which of the sleeps still run.
+    """
+    s = Session([sandbox], 80, 24)
+    try:
+        s.read_until(PROMPT)
+        jobs = ["sleep 6101 ", "sleep 6102 ", "sleep 6103 ", "sleep 6104 "]
+        if end == "shellkill":
+            # Stopped once it is the sleep: a stop before the exec stops a
+            # copy of the shell.
+            s.line("sleep 6106 & until grep -q 6106 /proc/$!/cmdline 2>/dev/null; do sleep 0.05; done; kill -STOP $!")
+            jobs.append("sleep 6106 ")
+        s.line("sleep 6101 &")
+        s.line("nohup sleep 6102 >/dev/null 2>&1 &")
+        s.line("setsid sleep 6103 >/dev/null 2>&1 &")
+        s.line("sleep 6104 & disown")
+        s.line(marked("JOBS", "started"))
+        read_marked(s, "JOBS")
+        if end != "exit":
+            s.line("sleep 6105")
+            jobs.append("sleep 6105 ")
+        # Each job runs before the end, so that a job that is gone after
+        # it went with the end.
+        end_at = time.monotonic() + WAIT
+        while not set(jobs) <= set(in_sandbox(sandbox, LISTING).splitlines()):
+            if time.monotonic() > end_at:
+                raise TimeoutError("the jobs %s did not all run in the sandbox" % jobs)
+            time.sleep(0.2)
+        if end == "exit":
+            s.line("exit")
+            out("status", s.wait())
+            return
+        if end == "gone":
+            s.proc.kill()
+            s.proc.wait()
+            out("status", "killed")
+        elif end == "shellkill":
+            # The shell is the parent of the sleep in the foreground: the
+            # fourth field of its stat file.
+            in_sandbox(sandbox, 'for d in /proc/[0-9]*; do [ "$(tr "\\0" " " <"$d/cmdline" 2>/dev/null)" = "sleep 6105 " ] || continue; '
+                       'set -- $(sed "s/.*) //" "$d/stat"); kill -9 "$2"; done')
+            out("status", s.wait())
+    finally:
+        s.close()
+
+
 CHECKS = {
+    "jobs_exit": lambda sb: check_jobs(sb, "exit"),
+    "jobs_gone": lambda sb: check_jobs(sb, "gone"),
+    "jobs_shellkill": lambda sb: check_jobs(sb, "shellkill"),
     "size": check_size,
     "notty": check_notty,
     "errfile": check_err_file,

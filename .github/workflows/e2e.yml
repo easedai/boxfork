@@ -362,6 +362,25 @@ jobs:
             -e BOXFORK=/w/proof/boxfork -e CONFINED=/w/proof/confined \
             python:3.12-slim sh scripts/proof/process.sh
 
+      # The end of a session on a terminal in the mode, where the kernel of
+      # the container keeps the rules of a terminal (decision 44): the
+      # checks of scripts/proof/shell.sh that need no container, against a
+      # daemon of the mode in a container of the same shape.
+      - name: "the end of a session on a terminal (ONLY=terminal scripts/proof/shell.sh)"
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/w" -w /w -e BOXFORK=/w/proof/boxfork \
+            python:3.12-slim sh -c '
+              /w/proof/boxfork serve --isolation process --listen 127.0.0.1:7293 --data-dir /tmp/bf \
+                --block-metadata off >/tmp/daemon.log 2>&1 &
+              k=0
+              while [ "$k" -lt 600 ] && ! { [ -f /tmp/bf/api-key ] &&
+                BOXFORK_URL=http://127.0.0.1:7293 BOXFORK_API_KEY="$(cat /tmp/bf/api-key)" /w/proof/boxfork info >/dev/null 2>&1; }; do
+                sleep 0.1; k=$((k + 1))
+              done
+              URL=http://127.0.0.1:7293 KEY="$(cat /tmp/bf/api-key)" ISOLATION=process ONLY=terminal sh scripts/proof/shell.sh ||
+                { tail -n 40 /tmp/daemon.log; exit 1; }'
+
       # boxfork run against a daemon of the mode, in a container of the same
       # shape: the agent is a program of the container, the project goes to
       # work in the folder of the sandbox, and the snapshot of a setup is a
