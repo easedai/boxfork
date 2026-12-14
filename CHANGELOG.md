@@ -167,6 +167,16 @@ These changes are planned for release 0.5.0.
   On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
   A sandbox that an earlier release made keeps the end of before.
   [What ends with a session on a terminal](docs/reference/cli.md#what-ends-with-a-session-on-a-terminal-and-what-stays) gives each case, and [decision 45](docs/decisions.md#45-the-end-of-a-session-on-a-terminal-follows-the-rules-of-a-terminal-of-linux-and-the-helper-keeps-them-where-the-engine-does-not) gives the measure.
+- A daemon refuses to delete a volume that a different daemon on the same Docker made ([#32](https://github.com/mvplab-ai/boxfork/issues/32)).
+  `DELETE /v1/volumes/{name}` and `boxfork rmvolume` answer `409 foreign`, with the mark of that daemon and the command `docker volume rm`. Before, `boxfork rmvolume` on a second daemon deleted the volume of the first one with its data.
+
+  A new volume has the label `boxfork.daemon` with the mark of its daemon, and its name stays `boxfork-vol-<name>`.
+  A volume of 0.4.1 or earlier has no mark, and each daemon deletes it as before. Two daemons still list and mount the volumes of each other: they are one trust domain.
+  You do nothing at the upgrade. [Decision 46](docs/decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits) gives the reasons.
+- A daemon that sees the mark of a different daemon on a container or a volume of its Docker writes one warning at its start. It changes nothing.
+- A second daemon on the same data directory does not start, and says why. Before, the two had one mark and removed the sandboxes of each other.
+- A second daemon of `--isolation process` in the same container does not start, and says why: the two gave their sandboxes the same Linux users.
+  Two containers that share `/run` also refuse each other. Run one daemon of this mode in each container.
 
 - The daemon reads the files of `--tls-cert` and `--tls-key` again at the first connection after they change, and serves the new certificate with no restart.
   A renewal thus keeps the terminal sessions, the port bridges and the commands that stream. Until the key and the certificate agree, the daemon serves the certificate from before.
