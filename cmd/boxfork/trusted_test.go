@@ -111,7 +111,7 @@ func TestCLITrustedOnADaemonOf041(t *testing.T) {
 		{"pool", "--isolation", "trusted", "--size", "1"},
 	} {
 		o := c.run(args...)
-		if o.status != 1 || !strings.Contains(o.stderr, `unknown field "isolation"`) || o.stdout != "" {
+		if o.status != 1 || o.stderr != `boxfork: invalid JSON body: unknown field "isolation". The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.`+"\n" || o.stdout != "" {
 			t.Errorf("%v on a daemon of 0.4.1: %+v", args, o)
 		}
 	}

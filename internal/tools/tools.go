@@ -254,6 +254,15 @@ func Find(name string) (Tool, bool) {
 	return Tool{}, false
 }
 
+// Takes reports whether the tool of that name has an argument of that name
+// in its schema.
+func Takes(tool, arg string) bool {
+	t, _ := Find(tool)
+	props, _ := t.InputSchema["properties"].(map[string]any)
+	_, ok := props[arg]
+	return ok
+}
+
 // NeedsSandbox reports whether a call to the tool with these arguments needs
 // a sandbox that the arguments do not name. A session answers that by
 // supplying its own.

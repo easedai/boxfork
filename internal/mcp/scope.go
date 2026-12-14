@@ -64,14 +64,6 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-// takes reports whether a tool has an argument of that name.
-func takes(tool, arg string) bool {
-	t, _ := tools.Find(tool)
-	props, _ := t.InputSchema["properties"].(map[string]any)
-	_, ok := props[arg]
-	return ok
-}
-
 // adopt takes a sandbox that carries the session's name as the session's.
 func (s *Session) adopt(sb sandbox.Sandbox, gpus int) {
 	s.mu.Lock()
@@ -152,7 +144,7 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 		return nil
 	}
 	// An id that is not a string is refused by the daemon for what it is.
-	if id := text(f["sandbox_id"]); id != "" && takes(tool, "sandbox_id") {
+	if id := text(f["sandbox_id"]); id != "" && tools.Takes(tool, "sandbox_id") {
 		mine, failure := s.owns(ctx, id)
 		if failure != nil {
 			return failure
@@ -163,7 +155,7 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 		}
 	}
 	for _, arg := range []string{"snapshot", "snapshot_id"} {
-		if id := text(f[arg]); id != "" && takes(tool, arg) {
+		if id := text(f[arg]); id != "" && tools.Takes(tool, arg) {
 			mine, failure := s.ownsSnapshot(ctx, id)
 			if failure != nil {
 				return failure
