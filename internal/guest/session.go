@@ -151,9 +151,9 @@ func runSession(in io.Reader, out, errOut io.Writer) int {
 			fmt.Fprintf(errOut, "guest session: the spec of the second image cannot be read: %v\n", err)
 			return 2
 		}
-		cmd, code, err := commandOf(spec)
+		cmd, err := commandOf(spec)
 		if err != nil {
-			return failSession(in, out, spec, code, err)
+			return failSession(in, out, spec, err)
 		}
 		return ServeSession(in, out, spec, cmd)
 	}
@@ -162,8 +162,8 @@ func runSession(in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "guest session: %v\n", err)
 		return 2
 	}
-	if code, err := prepareSession(spec); err != nil {
-		return failSession(in, out, spec, code, err)
+	if err := prepareSession(spec); err != nil {
+		return failSession(in, out, spec, err)
 	}
 	if self, err := os.Executable(); err == nil {
 		if p, err := json.Marshal(spec); err == nil {
@@ -172,20 +172,19 @@ func runSession(in io.Reader, out, errOut io.Writer) int {
 		// Exec returns only where it failed: this image serves the session,
 		// and only the program carries the mark.
 	}
-	cmd, code, err := commandOf(spec)
+	cmd, err := commandOf(spec)
 	if err != nil {
-		return failSession(in, out, spec, code, err)
+		return failSession(in, out, spec, err)
 	}
 	return ServeSession(in, out, spec, cmd)
 }
 
 // prepareSession moves to the folder of the spec and gives this process
-// the environment of the spec. A folder that is not there gives the status
-// a shell gives, 126.
-func prepareSession(spec SessionSpec) (int, error) {
+// the environment of the spec.
+func prepareSession(spec SessionSpec) error {
 	if spec.Cwd != "" {
 		if err := os.Chdir(spec.Cwd); err != nil {
-			return 126, err
+			return err
 		}
 	}
 	env := mergeEnv(os.Environ(), spec.Env)
@@ -194,51 +193,45 @@ func prepareSession(spec SessionSpec) (int, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		os.Setenv(k, v)
 	}
-	return 0, nil
+	return nil
 }
 
 // commandOf makes the program's command, in the environment of this
 // process: the program on the PATH, as a shell finds it, or this helper
-// itself for a command of its own. A failure gives the status a shell
-// gives: 127 for a program that is not there, and 126 for one that cannot
-// run.
-func commandOf(spec SessionSpec) (*exec.Cmd, int, error) {
+// itself for a command of its own.
+func commandOf(spec SessionSpec) (*exec.Cmd, error) {
 	var path string
 	if spec.Argv[0] == Path {
 		// A port bridge is this helper again. It runs from where this
 		// process runs, which is Path in a sandbox.
 		self, err := os.Executable()
 		if err != nil {
-			return nil, 126, err
+			return nil, err
 		}
 		path = self
 	} else {
 		p, err := exec.LookPath(spec.Argv[0])
 		if err != nil {
-			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-				return nil, 127, err
-			}
-			return nil, 126, err
+			return nil, err
 		}
 		path = p
 	}
 	cmd := exec.Command(path, spec.Argv[1:]...)
 	cmd.Args[0] = spec.Argv[0]
 	cmd.Env = os.Environ()
-	return cmd, 0, nil
+	return cmd, nil
 }
 
 // failSession ends a session whose program did not start: it says why on
-// the error output, gives the status, and waits for the daemon as at the
-// end of a program.
-func failSession(in io.Reader, out io.Writer, spec SessionSpec, code int, err error) int {
-	// Why, in the words that the daemon gives for a command (see Look).
-	// The status frame carries it too, for an engine that reads it there.
-	exit := Exit{ExitCode: code, Error: err.Error()}
-	if why := Look(spec.Argv[0], os.Getenv("PATH"), spec.Cwd); why != (Why{}) {
+// the error output, gives the status that a shell gives, and waits for the
+// daemon as at the end of a program. The status frame carries the sentence
+// too.
+func failSession(in io.Reader, out io.Writer, spec SessionSpec, err error) int {
+	why := Look(spec.Argv[0], os.Getenv("PATH"), spec.Cwd)
+	msg, code := NotStarted(why, spec.Argv[0], spec.Cwd, InstallInSandbox, err)
+	exit := Exit{ExitCode: code, Error: msg}
+	if why != (Why{}) {
 		exit.Why = &why
-		exit.ExitCode = why.Status()
-		exit.Error = why.Words(spec.Argv[0], spec.Cwd)
 	}
 	l := newSessionLink(in, out, spec)
 	l.out(FrameStderr).Write([]byte("boxfork: " + exit.Error + "\n"))
@@ -256,11 +249,7 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 	l := newSessionLink(in, out, spec)
 	prog, err := startProgram(cmd, spec.Term)
 	if err != nil {
-		code := 126
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			code = 127
-		}
-		return failSession(in, out, spec, code, fmt.Errorf("%s: %w", spec.Argv[0], err))
+		return failSession(in, out, spec, err)
 	}
 	input := l.relay(prog)
 	l.guard(prog)

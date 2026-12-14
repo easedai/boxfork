@@ -1663,11 +1663,6 @@ func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
 	started := func(id, cwd string, argv ...string) (string, int) {
 		t.Helper()
 		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, WorkingDir: cwd})
-		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-			// The launcher's words, which it said on its status and not on
-			// the output of the program: see guest.ConfineStatusFD.
-			return ns.Text, ns.Code
-		}
 		if err != nil {
 			t.Fatalf("starting %q in %s: %v", argv, cwd, err)
 		}
@@ -1788,9 +1783,6 @@ func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
 	run := func(id, cwd string, env []string, argv ...string) (string, int) {
 		t.Helper()
 		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, Env: env, WorkingDir: cwd})
-		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-			return ns.Text, ns.Code
-		}
 		if err != nil {
 			t.Fatalf("starting %q: %v", argv, err)
 		}
@@ -1956,9 +1948,6 @@ func TestASessionAndACommandStartWhereTheRuleLetsThem(t *testing.T) {
 	// of a client does, through the helper's run.
 	session := func(cwd string) (string, bool) {
 		stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: cwd})
-		if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-			return ns.Text, false
-		}
 		if err != nil {
 			t.Fatalf("starting a session in %s: %v", cwd, err)
 		}
@@ -2375,42 +2364,71 @@ func TestAVolumeIsMountedOnlyInAFolderThatOnlyRootChanges(t *testing.T) {
 	}
 }
 
-// A program, or a directory, that is not in the sandbox is said on the
-// launcher's status, with what was missing, and not as output of a program
-// that ran: nothing of it ran.
-func TestTheLauncherSaysWhatWasMissingOnItsStatus(t *testing.T) {
+// A program that cannot start, or a directory that it cannot start in, is
+// one sentence of the launcher on the error output of the session, and the
+// status that a shell gives: the session itself starts, as on each engine.
+func TestTheLauncherSaysWhyItsTargetDidNotStartAsAShellDoes(t *testing.T) {
 	e := newEngine(t)
 	ctx := context.Background()
 	a := createSandbox(t, e, "boxfork-sbx_missing")
 	startSandbox(t, e, a)
+	dir := boxOf(t, e, a).Dir
+	for _, f := range []struct {
+		name string
+		mode os.FileMode
+		body string
+	}{{"noexec.sh", 0o644, "echo hi\n"}, {"badshebang.sh", 0o755, "#!/no/such/interpreter\n"}, {"afile", 0o644, ""}} {
+		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(f.body), f.mode); err != nil {
+			t.Fatal(err)
+		}
+		os.Chown(filepath.Join(dir, f.name), boxOf(t, e, a).UID, boxOf(t, e, a).UID)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		spec    engine.ExecSpec
-		missing string
+		spec engine.ExecSpec
+		code int
+		says string
 	}{
-		{engine.ExecSpec{Argv: []string{"no-such-program-of-the-container"}}, guest.MissingProgram},
-		{engine.ExecSpec{Argv: []string{"./no-such-program"}}, guest.MissingProgram},
-		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: "/no/such/directory"}, guest.MissingDir},
+		{engine.ExecSpec{Argv: []string{"no-such-program-of-the-container"}}, 127, `boxfork: the program "no-such-program-of-the-container" is not in the sandbox: no directory of the PATH of the sandbox holds it`},
+		{engine.ExecSpec{Argv: []string{"./no-such-program"}}, 127, `boxfork: the program "./no-such-program" is not in the sandbox` + "\n"},
+		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: "/no/such/directory"}, 126, `boxfork: the directory "/no/such/directory" is not in the sandbox`},
+		{engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: filepath.Join(dir, "afile")}, 126, "is a file and not a directory"},
+		{engine.ExecSpec{Argv: []string{"./noexec.sh"}, WorkingDir: dir}, 126, "it is not executable"},
+		{engine.ExecSpec{Argv: []string{"./badshebang.sh"}, WorkingDir: dir}, 126, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
+		{engine.ExecSpec{Argv: []string{"./adir"}, WorkingDir: dir}, 126, `"./adir" is a directory and not a program`},
 	} {
 		for _, pipes := range []bool{true, false} {
+			var stream *engine.ExecStream
 			var err error
 			if pipes {
-				_, err = e.ExecPipes(ctx, a, tc.spec)
+				stream, err = e.ExecPipes(ctx, a, tc.spec)
 			} else {
-				_, err = e.ExecTTY(ctx, a, tc.spec, 80, 24)
+				stream, err = e.ExecTTY(ctx, a, tc.spec, 80, 24)
 			}
-			var ns *engine.NotStarted
-			if !errors.As(err, &ns) || ns.Why == nil || ns.Why.Missing != tc.missing || ns.Text == "" {
-				t.Errorf("%+v (pipes %v): %v, want what is missing: %s", tc.spec, pipes, err, tc.missing)
+			if err != nil {
+				t.Fatalf("%+v (pipes %v): %v, want a session that carries the sentence", tc.spec, pipes, err)
+			}
+			var out []byte
+			buf := make([]byte, 4096)
+			for {
+				var n int
+				if pipes {
+					n, _, err = stream.Next(buf)
+				} else {
+					n, err = stream.Stdout.Read(buf)
+				}
+				out = append(out, buf[:n]...)
+				if err != nil {
+					break
+				}
+			}
+			code, err := stream.Wait(ctx)
+			stream.Close()
+			if err != nil || code != tc.code || !strings.Contains(strings.ReplaceAll(string(out), "\r\n", "\n"), tc.says) {
+				t.Errorf("%+v (pipes %v): status %d (%v), output %q; want %d and %q", tc.spec, pipes, code, err, out, tc.code, tc.says)
 			}
 		}
 	}
-	// A program that is there starts, and its status pipe says nothing.
-	stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"true"}})
-	if err != nil {
-		t.Fatalf("true: %v", err)
-	}
-	if code, err := stream.Wait(ctx); err != nil || code != 0 {
-		t.Errorf("true ended with %d, %v", code, err)
-	}
-	stream.Close()
 }

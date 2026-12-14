@@ -29,8 +29,9 @@ import (
 type exitError int
 
 // saidStatus is an error that is printed as any other and ends the command
-// with code: a program that a session could not start gets the status that
-// a shell and docker exec give it, 127 or 126.
+// with code: a program that could not start gets the status that a shell
+// gives it, 127 for one that is not there and 126 for one that cannot be
+// executed.
 type saidStatus struct {
 	error
 	code int
@@ -38,12 +39,12 @@ type saidStatus struct {
 
 func (s saidStatus) Unwrap() error { return s.error }
 
-// notStartedStatus gives err the status of a program that the daemon could
-// not start, where err is that refusal.
+// notStartedStatus gives err the status 126 where it is a helper of boxfork
+// that the sandbox could not start: nothing could be executed.
 func notStartedStatus(err error) error {
 	var apiErr *client.Error
-	if errors.As(err, &apiErr) && apiErr.Code == sandbox.CodeNotStarted && apiErr.ExitCode > 0 {
-		return saidStatus{err, apiErr.ExitCode}
+	if errors.As(err, &apiErr) && apiErr.Code == sandbox.CodeNotStarted {
+		return saidStatus{err, 126}
 	}
 	return err
 }
@@ -383,8 +384,13 @@ func init() {
 			switch {
 			case exit.Error != "":
 				// The text of the daemon holds a path, and that path came
-				// from the sandbox.
-				return errors.New("the command could not be started: " + oneLine(exit.Error))
+				// from the sandbox. The status is the exit_code of the API,
+				// as a shell gives it: 127 or 126.
+				err := errors.New("the command could not be started: " + oneLine(exit.Error))
+				if exit.ExitCode != nil && *exit.ExitCode > 0 {
+					return saidStatus{err, *exit.ExitCode}
+				}
+				return err
 			case exit.TimedOut:
 				fmt.Fprintln(os.Stderr, "boxfork: the command was killed when its timeout ran out")
 				return exitError(124)

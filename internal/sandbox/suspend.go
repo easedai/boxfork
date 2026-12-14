@@ -236,7 +236,7 @@ func (m *Manager) wakeLocked(ctx context.Context, rec *record) error {
 	m.mu.Lock()
 	rec.State = StateRunning
 	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
-	rec.Layers = l.layers
+	rec.Layers, rec.Helper = l.layers, l.helper
 	rec.lastUsed = m.cfg.Now()
 	err = m.save()
 	if err != nil {

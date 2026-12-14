@@ -289,13 +289,6 @@ func runConfine(args []string, errOut io.Writer) int {
 	in := os.NewFile(ConfineSpecFD, "the confinement spec")
 	spec, err := readConfineSpec(in)
 	in.Close()
-	var status *os.File
-	if err == nil && spec.Status {
-		// Before anything else is opened, which could take this number. The
-		// exec of the target closes it.
-		syscall.CloseOnExec(ConfineStatusFD)
-		status = os.NewFile(ConfineStatusFD, "the status of the launcher")
-	}
 	var argv []string
 	if err == nil {
 		argv, err = splitConfine(args)
@@ -306,18 +299,12 @@ func runConfine(args []string, errOut io.Writer) int {
 	if err == nil {
 		err = confine(spec, argv)
 	}
-	fmt.Fprintln(errOut, "guest confine:", oneLine(err.Error()))
-	if status != nil {
-		// A Why with nothing in it says that no file was at fault: the
-		// daemon does not look again.
-		said := ConfineStatus{Error: oneLine(err.Error()), Why: &Why{}}
-		var ce *confineErr
-		if errors.As(err, &ce) {
-			said.Why = &ce.why
-		}
-		raw, _ := json.Marshal(said)
-		status.Write(append(raw, '\n'))
+	var target *targetErr
+	if errors.As(err, &target) {
+		fmt.Fprintln(errOut, "boxfork: "+oneLine(target.msg))
+		return target.code
 	}
+	fmt.Fprintln(errOut, "guest confine:", oneLine(err.Error()))
 	return 1
 }
 
@@ -394,19 +381,19 @@ func confine(spec ConfineSpec, argv []string) error {
 	}
 	if spec.Cwd != "" {
 		if err := syscall.Chdir(spec.Cwd); err != nil {
-			err = fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
 			if why := lookDir(spec.Cwd); why != (Why{}) {
-				return &confineErr{why: why, err: err}
+				msg, code := NotStarted(why, argv[0], spec.Cwd, "", err)
+				return &targetErr{msg: msg, code: code}
 			}
-			return err
+			return cannotEnter(argv[0], spec.Cwd, err)
 		}
 		// Where the change of directory led, after each link: see StartRule.
 		here, err := syscall.Getwd()
 		if err != nil {
-			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+			return cannotEnter(argv[0], spec.Cwd, err)
 		}
 		if ruleOf(spec).Refuses(here) {
-			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, syscall.EACCES)
+			return cannotEnter(argv[0], spec.Cwd, syscall.EACCES)
 		}
 	}
 	if spec.Private != "" && argv[0] == Path {
@@ -443,14 +430,21 @@ func execFirst(progs, argv, env []string) error {
 			first = err
 		}
 		if err != syscall.EACCES && err != syscall.ENOENT {
-			return fmt.Errorf("running %s: %w", argv[0], err)
+			return notTarget(argv[0], pathOf(env), "", err)
 		}
 	}
 	// A script whose interpreter is not there fails as a path to no file
 	// does, and a program for another CPU as a file of no known format:
 	// the look says which. The directory of the process is the one to
 	// start in already.
-	return withWhy(fmt.Errorf("running %s: %w", argv[0], first), argv[0], pathOf(env), "")
+	return notTarget(argv[0], pathOf(env), "", first)
+}
+
+// cannotEnter is a target that cannot start in dir for a reason that the
+// look does not name: the rule of the launcher, or another word of the
+// kernel.
+func cannotEnter(name, dir string, err error) error {
+	return &targetErr{msg: fmt.Sprintf("the program %q cannot start in the directory %q: %s", name, dir, kernelWords(err)), code: 126}
 }
 
 // lookPath gives the files that can run for name, in the order a shell
@@ -481,7 +475,7 @@ func lookPath(name string, env []string) ([]string, error) {
 	if len(progs) > 0 {
 		return progs, nil
 	}
-	return nil, withWhy(fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search), name, search, "")
+	return nil, notTarget(name, search, "", nil)
 }
 
 // accessExec is X_OK of access(2): may this user run the file.

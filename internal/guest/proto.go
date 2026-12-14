@@ -20,11 +20,9 @@
 package guest
 
 import (
-	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 )
@@ -96,55 +94,69 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 	return hdr[0], p, nil
 }
 
-// The first check of a stream of the helper. Each frame starts with its
-// type, and each type is below 0x20, a control character; the answer of `fs`
-// starts with "{". An engine that could not start the helper writes its own
-// words where the output of the helper goes, and closes the stream: Docker
-// writes "OCI runtime exec failed: ...". A reader that took those words for
-// a frame read a length from four of their letters, and said "frame too
-// large" where the engine had said why the helper did not start. So a reader
-// looks at the first byte before it reads the first frame or answer, and
-// gives the words of the engine as what they are.
+// The first frame. An engine that could not start the helper writes its
+// own words where the output of the helper goes, or on the error output,
+// and ends the stream: Docker writes "OCI runtime exec failed: ...", and
+// Podman "Error: crun: ...". A stream of the helper that ends, or goes
+// wrong, before its first whole frame is a helper that did not start. A
+// program that the helper started cannot make it so: the helper writes
+// its first frame before it starts a program. What came in place of the
+// frame is kept, so that the daemon can say what the engine said.
 
-// maxForeign bounds what a reader keeps of words that are not the helper's.
-const maxForeign = 4 << 10
+// maxSaid bounds what is kept of what came in place of a first frame.
+const maxSaid = 4 << 10
 
-// NotFrames returns the words that r starts with when they cannot be the
-// frames of the helper, and ok false when r starts with a frame or ends
-// before its first byte.
-func NotFrames(r *bufio.Reader) (words string, ok bool) {
-	return foreign(r, func(b byte) bool { return b < 0x20 })
+// NoFrame is a stream of the helper that ended, or went wrong, before its
+// first frame or answer: the helper did not start. Said is what came in
+// place of it, at most 4 KiB, and Err is what went wrong: the end of the
+// stream, an error of the read, or what was wrong with the frame.
+type NoFrame struct {
+	Said []byte
+	Err  error
 }
 
-// NotAnAnswer is NotFrames for the answer line of `fs`, which is JSON.
-func NotAnAnswer(r *bufio.Reader) (words string, ok bool) {
-	return foreign(r, func(b byte) bool { return b == '{' })
-}
+func (e *NoFrame) Error() string { return "the helper sent no frame: " + e.Err.Error() }
+func (e *NoFrame) Unwrap() error { return e.Err }
 
-func foreign(r *bufio.Reader, helpers func(byte) bool) (string, bool) {
-	first, err := r.Peek(1)
-	if err != nil || helpers(first[0]) {
-		return "", false
-	}
-	// The engine writes a line and ends the stream. What runs on past the
-	// bound is not that, and is left for the reader, which says what is
-	// wrong with it: a helper that answers without end, for one.
-	words, err := r.Peek(min(maxForeign, r.Size()))
+// First reads the first frame or answer of a stream of the helper with
+// read, and gives a *NoFrame where read fails. After a frame that was
+// wrong, it reads what follows of the words, up to 4 KiB: the engine wrote
+// them and ended the stream.
+func First(r io.Reader, read func(io.Reader) error) error {
+	rec := &recording{r: r}
+	err := read(rec)
 	if err == nil {
-		return "", false
+		return nil
 	}
-	r.Discard(len(words))
-	return strings.TrimSpace(strings.Map(printable, strings.ToValidUTF8(string(words), "?"))), true
+	if rec.err == nil {
+		io.Copy(io.Discard, io.LimitReader(rec, int64(maxSaid-len(rec.got))))
+	}
+	return &NoFrame{Said: rec.got, Err: err}
 }
 
-// printable keeps a control character of the words out of a message: they
-// come from the sandbox's side of the engine, and a terminal acts on one.
-func printable(r rune) rune {
-	if r < 0x20 || r == 0x7f {
-		return ' '
-	}
-	return r
+// recording keeps what is read through it, up to maxSaid bytes, and the
+// first error of the read.
+type recording struct {
+	r   io.Reader
+	got []byte
+	err error
 }
+
+func (c *recording) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if room := maxSaid - len(c.got); room > 0 {
+		c.got = append(c.got, p[:min(n, room)]...)
+	}
+	if err != nil && c.err == nil {
+		c.err = err
+	}
+	return n, err
+}
+
+// FromHelper reports whether typ is a type of a frame that the helper
+// sends: the first frame of a stream must be one. A newer helper can send
+// a type that this build does not know, in the same range.
+func FromHelper(typ byte) bool { return typ >= FrameHello && typ < 0x20 }
 
 // A frame of `serve` also says which command it is about: the type, the
 // command's number and the payload's length, then the payload.
@@ -246,7 +258,7 @@ type Exit struct {
 	// Error is set when the command could not be started at all.
 	Error string `json:"error,omitempty"`
 	// Why says why the command could not be started, where the helper
-	// found it by looking (see Look). It is absent for another reason, and
+	// found the cause (see Look). It is absent for another reason, and
 	// from a helper of an earlier build.
 	Why *Why `json:"why,omitempty"`
 }
@@ -269,11 +281,6 @@ type FSSpec struct {
 	// outside it: the answer is then an error. A helper of an earlier build
 	// does not know the field, and follows each link as it did.
 	Within string `json:"within,omitempty"`
-	// Dir and Search are the directory and the PATH of the op "look",
-	// whose Path is the name of a program: see Look. A helper of an
-	// earlier build does not know the op, and refuses it as invalid.
-	Dir    string `json:"dir,omitempty"`
-	Search string `json:"search,omitempty"`
 }
 
 // FSHeader is the first line the helper prints for an fs operation. For a
@@ -287,8 +294,6 @@ type FSHeader struct {
 	Mode    uint32  `json:"mode,omitempty"`
 	Entry   *Entry  `json:"entry,omitempty"`
 	Entries []Entry `json:"entries,omitempty"`
-	// Why is the answer of the op "look".
-	Why *Why `json:"why,omitempty"`
 }
 
 // Entry describes a file or directory.

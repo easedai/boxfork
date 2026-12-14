@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func TestTheLookSaysWhichFaultKeepsAProgramFromStarting(t *testing.T) {
 		{"a script whose interpreter env does not find", write("envscript", 0o755, []byte("#!/usr/bin/env -S no-such-interpreter-of-boxfork\n")), "", Why{Reason: ReasonNoInterpreter, Interpreter: "no-such-interpreter-of-boxfork"}},
 		{"a file without the right to execute", write("plain", 0o644, []byte("echo hi\n")), "", Why{Reason: ReasonNotExecutable}},
 		{"a program for another CPU", write("foreign", 0o755, other), "", Why{Reason: ReasonOtherCPU, Arch: otherArch}},
+		{"a script of one line, without its end", write("oneline", 0o755, []byte("#!/no/such/interpreter")), "", Why{Reason: ReasonNoInterpreter, Interpreter: "/no/such/interpreter"}},
+		{"a script whose first line goes on past what the look reads", write("longline", 0o755, []byte("#!/"+strings.Repeat("y", 300)+"\n")), "", Why{}},
+		{"a directory as the program", dir, "", Why{Reason: ReasonIsDir}},
 		{"a directory that is not there", "sh", filepath.Join(dir, "no-dir"), Why{Missing: MissingDir}},
 		{"a directory that is a file", "sh", write("afile", 0o644, nil), Why{Reason: ReasonNotADir}},
 		{"a program that can start", "sh", dir, Why{}},

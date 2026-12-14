@@ -51,6 +51,7 @@ const maxAnswer = 32 << 20
 var errAnswerTooLarge = errors.New("answer too large")
 
 // readLine reads up to and including a newline, giving up past limit bytes.
+// With another error it gives what it read before it.
 func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 	for {
@@ -63,63 +64,49 @@ func readLine(r *bufio.Reader, limit int) ([]byte, error) {
 			return line, nil
 		}
 		if err != bufio.ErrBufferFull {
-			return nil, err
+			// What came before the end: the words of an engine that did
+			// not start the helper, for one.
+			return line, err
 		}
 	}
 }
 
-// helperSaid is a helper that ended before its answer and said why.
-type helperSaid struct{ words string }
-
-func (h *helperSaid) Error() string { return "the helper ended before it answered: " + h.words }
-
-// answerOf is answer for a call of a client: what the engine said in place
-// of the helper's answer is the error of a process that did not start.
+// answerOf is answer for a call of a client: a helper that sent no answer
+// is a helper that the sandbox could not start.
 func (m *Manager) answerOf(id string, stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
 	h, err := answer(stream, r)
-	var said *helperSaid
-	switch ns := (*engine.NotStarted)(nil); {
-	case errors.As(err, &ns):
-		return h, m.helperNotStarted(id, ns.Text)
-	case errors.As(err, &said):
-		return h, m.helperEnded(id, said.words)
+	if none := (*guest.NoFrame)(nil); errors.As(err, &none) && !errors.Is(err, ErrReset) {
+		return h, m.cutOff(id, m.noFrame(id, none, stream.Stderr()))
 	}
 	return h, err
 }
 
-// answer reads the helper's answer line.
+// answer reads the helper's answer line, the first thing that the helper
+// of a file operation writes. A stream that ends, or goes wrong, before a
+// whole answer is a *guest.NoFrame.
 func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) {
-	if _, ok := guest.NotAnAnswer(r); ok {
-		return guest.FSHeader{}, errNotAFrame
-	}
 	line, err := readLine(r, maxAnswer)
-	if err == errAnswerTooLarge {
+	if err == nil && line[0] != '{' {
+		err = errors.New("the answer is not one of the helper")
+	}
+	if err != nil && err != errAnswerTooLarge && !errors.Is(err, ErrReset) {
+		return guest.FSHeader{}, &guest.NoFrame{Said: line[:min(len(line), 4<<10)], Err: err}
+	}
+	if errors.Is(err, errAnswerTooLarge) {
 		return guest.FSHeader{}, &FSError{Code: CodeTooLarge, Message: fmt.Sprintf("the sandbox's answer is over %d MiB; a directory with that many entries cannot be listed in one call", maxAnswer>>20)}
 	}
 	if errors.Is(err, ErrReset) {
 		return guest.FSHeader{}, ErrReset
 	}
-	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-		return guest.FSHeader{}, err
-	}
 	if err != nil {
-		if said := firstLine(stream.Stderr()); said != "" && len(line) == 0 {
-			// The helper ended before its answer and said why: see
-			// Process.Next.
-			return guest.FSHeader{}, &helperSaid{said}
-		}
-		msg := "the file operation's connection to the sandbox was lost"
-		if detail := stream.Stderr(); detail != "" {
-			msg += ": " + detail
-		}
-		return guest.FSHeader{}, errors.New(msg)
+		return guest.FSHeader{}, err
 	}
 	var h guest.FSHeader
 	if err := json.Unmarshal(line, &h); err != nil {
-		return guest.FSHeader{}, fmt.Errorf("bad answer from the sandbox helper: %w", err)
+		return guest.FSHeader{}, fmt.Errorf("bad answer from the sandbox helper: %s", quoted(err.Error()))
 	}
 	if !h.OK {
-		return h, &FSError{Code: h.Code, Message: h.Message}
+		return h, &FSError{Code: h.Code, Message: fromSandbox(h.Message)}
 	}
 	if h.Size < 0 {
 		return guest.FSHeader{}, errors.New("bad answer from the sandbox helper: negative size")

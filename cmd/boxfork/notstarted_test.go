@@ -1,31 +1,74 @@
 package main
 
 import (
+	"context"
+	"io"
 	"strings"
+	"sync"
 	"testing"
+
+	"boxfork/internal/engine"
 )
 
-// A program that the sandbox does not have is one error, the same for a
-// session, a run and a command: boxfork and the program on the standard
-// error output, and nothing of the container runtime. A session and a run
-// end with the status that a shell and docker exec give, 127 for a program
-// that is not there and 126 for one that cannot start; a command with the
-// status 1 of its table. The test engine refuses a program whose name starts
-// with "not-installed", and a directory that starts with "/not-there", as
-// Docker does.
+// helperSays is the stream of a session whose program the helper of the
+// sandbox could not start: its start command writes one sentence on the
+// error output and ends with the status of a shell (see guest.StartCommand).
+// The daemon passes both on as those of the program.
+func helperSays(sentence string, code int, tty bool) *engine.ExecStream {
+	var mu sync.Mutex
+	said := false
+	take := func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if said {
+			return 0, io.EOF
+		}
+		said = true
+		return copy(p, sentence), nil
+	}
+	s := &engine.ExecStream{
+		Stdin:    io.Discard,
+		Stderr:   func() string { return "" },
+		Wait:     func(context.Context) (int, error) { return code, nil },
+		EndInput: func() error { return nil },
+		Closer:   io.NopCloser(nil),
+	}
+	if tty {
+		s.Stdout = readerFunc(take)
+		s.Resize = func(context.Context, uint16, uint16) error { return nil }
+	} else {
+		s.Next = func(p []byte) (int, bool, error) { n, err := take(p); return n, true, err }
+	}
+	return s
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// A program that cannot start is one error, the same for a session, a run
+// and a command: the sentence of the helper on the standard error output,
+// and the status that a shell gives, 127 for a program that is not there
+// and 126 for one that cannot be executed. A session opens and carries it;
+// a command gives the exit_code of the API as its status.
 func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 	c := newCLI(t)
 	sb := c.ok("create", "--image", "ubuntu:24.04")
+	const sentence = "boxfork: the program \"not-installed-make\" is not in the sandbox: no directory of the PATH of the sandbox holds it; install it in the sandbox, or give its full path\n"
+	c.d.Engine.TTYHook = func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
+		if len(spec.Argv) == 0 || !strings.HasPrefix(spec.Argv[0], "not-installed") {
+			return nil
+		}
+		return helperSays(sentence, 127, cols != 0)
+	}
 	for _, tc := range []struct {
 		args   []string
 		status int
 		want   string
 	}{
-		{[]string{"shell", "--no-tty", sb, "--", "not-installed-make"}, 127, `boxfork: the program "not-installed-make" is not in the sandbox: the image ubuntu:24.04 does not have it`},
-		{[]string{"shell", "--tty", sb, "--", "not-installed-make"}, 127, `boxfork: the program "not-installed-make" is not in the sandbox`},
-		{[]string{"shell", "--no-tty", "--cwd", "/not-there/src", sb, "--", "ls"}, 126, `boxfork: the directory "/not-there/src" is not in the sandbox`},
-		{[]string{"exec", sb, "no-such-program-of-boxfork", "arg"}, 1, `boxfork: the command could not be started: the program "no-such-program-of-boxfork" is not in the sandbox`},
-		{[]string{"exec", "--cwd", "/no/such/directory/of/boxfork", sb, "ls"}, 1, `boxfork: the command could not be started: the directory "/no/such/directory/of/boxfork" is not in the sandbox`},
+		{[]string{"shell", "--no-tty", sb, "--", "not-installed-make"}, 127, sentence},
+		{[]string{"exec", sb, "no-such-program-of-boxfork", "arg"}, 127, `boxfork: the command could not be started: the program "no-such-program-of-boxfork" is not in the sandbox: the image ubuntu:24.04 does not have it`},
+		{[]string{"exec", "--cwd", "/no/such/directory/of/boxfork", sb, "ls"}, 126, `boxfork: the command could not be started: the directory "/no/such/directory/of/boxfork" is not in the sandbox`},
 	} {
 		o := c.run(tc.args...)
 		if o.status != tc.status || !strings.HasPrefix(o.stderr, tc.want) || o.stdout != "" {
@@ -39,18 +82,23 @@ func TestAProgramThatIsNotInTheSandboxIsAnErrorOfBoxfork(t *testing.T) {
 	c.ok("exec", sb, "true")
 }
 
-// A run whose program never started removes its sandbox, as a run that
-// fails before its program does, and says why.
-func TestARunWhoseProgramIsNotInTheSandboxLeavesNoSandbox(t *testing.T) {
+// A run whose program could not start ends with the status of its program,
+// as any run whose program failed: the sandbox is kept, as without --rm,
+// and nothing says that the program never started.
+func TestARunWhoseProgramIsNotInTheSandboxEndsAsAnyFailingProgram(t *testing.T) {
 	c := newCLI(t)
-	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "not-installed-prog")
-	if o.status != 127 || !strings.Contains(o.stderr, `boxfork: the program "not-installed-prog" is not in the sandbox`) {
+	const sentence = "boxfork: the program \"not-installed-prog\" is not in the sandbox: the image python:3.12 does not have it on the PATH\n"
+	c.d.Engine.TTYHook = func(_ string, spec engine.ExecSpec, cols, _ uint16) *engine.ExecStream {
+		if len(spec.Argv) == 0 || !strings.HasPrefix(spec.Argv[0], "not-installed") {
+			return nil
+		}
+		return helperSays(sentence, 127, cols != 0)
+	}
+	o := c.run("run", "--no-copy", "--no-tty", "--image", "python:3.12", "--", "not-installed-prog")
+	if o.status != 127 || !strings.Contains(o.stderr, sentence) || strings.Contains(o.stderr, "never started") || strings.Contains(o.stderr, "refused") {
 		t.Fatalf("status %d\nstderr: %s", o.status, o.stderr)
 	}
-	if strings.Contains(o.stderr, "kept") || strings.Contains(o.stderr, "OCI") || strings.Contains(o.stderr, "refused") {
-		t.Errorf("the message keeps a sandbox, names the runtime, or calls a program that is not there a refusal:\n%s", o.stderr)
-	}
-	if left := c.d.Manager.List(); len(left) != 0 {
-		t.Errorf("the run left %d sandboxes: %+v", len(left), left)
+	if left := c.d.Manager.List(); len(left) != 1 {
+		t.Errorf("the run left %d sandboxes, want its own: %+v", len(left), left)
 	}
 }

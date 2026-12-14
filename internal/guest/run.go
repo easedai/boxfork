@@ -108,20 +108,26 @@ type command struct {
 // the daemon. A command that cannot be started is reported with an Exit frame,
 // and nil is returned.
 func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
-	failWith := func(msg string, why Why) *command {
-		// 127 for every command that did not start, as the API has it;
-		// Why says the cause.
-		exit := Exit{ExitCode: 127, Error: msg}
-		if why != (Why{}) {
-			exit.Why = &why
-		}
+	var cmd *exec.Cmd
+	report := func(exit Exit) *command {
 		b, _ := json.Marshal(exit)
 		emit(FrameExit, b)
 		return nil
 	}
-	fail := func(msg string) *command { return failWith(msg, Why{}) }
+	// A failure of the helper itself, before the program: 127, as the API
+	// has it for every command that did not start.
+	fail := func(msg string) *command { return report(Exit{ExitCode: 127, Error: msg}) }
+	// The program did not start: the status of a shell, and the sentence
+	// of the cause.
+	notStarted := func(why Why, err error) *command {
+		msg, code := NotStarted(why, cmd.Args[0], spec.Cwd, InstallInSandbox, err)
+		exit := Exit{ExitCode: code, Error: msg}
+		if why != (Why{}) {
+			exit.Why = &why
+		}
+		return report(exit)
+	}
 
-	var cmd *exec.Cmd
 	switch {
 	case len(spec.Argv) > 0:
 		cmd = exec.Command(spec.Argv[0], spec.Argv[1:]...)
@@ -131,13 +137,14 @@ func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
 		return fail("run spec has neither cmd nor argv")
 	}
 	if err := startDir(spec.Cwd); err != nil {
-		return fail(err.Error())
+		// The rule of the launcher keeps the command out of the directory.
+		return report(Exit{ExitCode: 126, Error: err.Error()})
 	}
 	// The start of a command in a directory that is not there fails as
 	// "fork/exec <program>: no such file or directory", which names the
 	// program. So the directory is looked at first.
 	if why := lookDir(spec.Cwd); why != (Why{}) {
-		return failWith("the directory to start in cannot be used", why)
+		return notStarted(why, nil)
 	}
 	cmd.Dir = spec.Cwd
 	cmd.Env = mergeEnv(os.Environ(), spec.Env)
@@ -178,7 +185,7 @@ func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
 		if stdin != nil {
 			stdin.Close()
 		}
-		return failWith(err.Error(), Look(cmd.Args[0], pathOf(cmd.Env), spec.Cwd))
+		return notStarted(Look(cmd.Args[0], pathOf(cmd.Env), spec.Cwd), err)
 	}
 	outW.Close()
 	errW.Close()

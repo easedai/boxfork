@@ -181,21 +181,32 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 		env = append(env, k+"="+v)
 	}
 
-	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
 	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
+		spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
+		if m.helperStarts(id, containerID) {
+			// The helper says why the program could not start: see
+			// engine.ExecSpec.Start.
+			spec.Start = guest.StartArgv(req.Cwd, argv)
+		}
 		if req.Terminal {
 			return m.cfg.Engine.ExecTTY(ctx, containerID, spec, cols, rows)
 		}
 		return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
 	})
-	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-		return nil, m.startFailed(ctx, id, argv, req.Cwd, req.Env, ns)
-	}
 	if err != nil {
-		return nil, err
+		return nil, m.helperErr(id, err)
 	}
 	m.cfg.Log.Info("a session was opened in a sandbox", "id", id, "terminal", req.Terminal, "cols", cols, "rows", rows)
 	return sh, nil
+}
+
+// helperStarts reports whether the helper in the container of a sandbox
+// has the start command: see record.Helper.
+func (m *Manager) helperStarts(id, containerID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.boxes[id]
+	return ok && rec.ContainerID == containerID && startsThroughHelper(rec.Helper)
 }
 
 // sessionsOpen says whether the daemon opens a session at all. The caller

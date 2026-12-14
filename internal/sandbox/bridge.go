@@ -118,11 +118,8 @@ func (m *Manager) Bridge(ctx context.Context, id string, port int) (*Bridge, err
 	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
 		return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
 	})
-	if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-		return nil, m.helperNotStarted(id, ns.Text)
-	}
 	if err != nil {
-		return nil, err
+		return nil, m.helperErr(id, err)
 	}
 	b := &Bridge{sh: sh, port: port}
 	if err := b.opened(ctx, m.bridgeWait); err != nil {

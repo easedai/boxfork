@@ -10,8 +10,6 @@ import (
 	"path"
 	"strings"
 	"time"
-
-	"boxfork/internal/guest"
 )
 
 // ErrNotFound reports a container or image the engine does not have.
@@ -133,6 +131,15 @@ type ExecSpec struct {
 	Env        []string
 	User       string
 	WorkingDir string
+	// Start is the command line of the sandbox's helper that enters
+	// WorkingDir and starts Argv there (guest.StartArgv), for the program
+	// of a terminal session. An engine that starts that program itself, as
+	// Docker does, runs Start in its place: the helper then says why a
+	// program could not start, as a shell does, where the engine would
+	// give the words of its runtime. An engine whose sessions start their
+	// program through a helper or a launcher of their own does not use it.
+	// Empty for a sandbox whose helper does not have the command.
+	Start []string
 }
 
 // Container is a container's current state.
@@ -370,23 +377,12 @@ type Said struct{ Text string }
 func (s Said) Error() string { return s.Text }
 
 // NotStarted reports a process that the engine could not start in a
-// container: nothing of it ran. An engine gives it only on its own word that
-// the start failed, never on a status or a process ID: a program that ran
-// can end with any status, and Podman gives an exec that ended no process
-// ID. Text is what the engine or the launcher said, in the words of the
-// container runtime; it can hold words of the sandbox, which can replace
-// the helper. Code is the exit status the engine gave, where it gave one.
-// Why is what the launcher found by looking, where it looked (see
-// guest.Look), and nil where it did not.
-//
-// An engine that hands the stream of such a process to its caller as the
-// output of the process makes its caller read the words of the runtime as
-// the output of a program: the daemon then reads them as frames of the
-// helper, or a person reads them as what their program printed.
+// container: its own answer to the start was an error, so nothing of the
+// process ran. Text is what the engine said. An engine whose start answers
+// with a stream, and puts its words in that stream, gives no NotStarted:
+// the reader of the stream finds that no frame of the helper came.
 type NotStarted struct {
 	Text string
-	Code int
-	Why  *guest.Why
 }
 
 func (e *NotStarted) Error() string { return "the process could not be started: " + e.Text }

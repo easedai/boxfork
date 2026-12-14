@@ -53,19 +53,9 @@ type fakeAPI struct {
 	// execRunning is whether exec inspect still reports the process running.
 	// It counts down: the first inspect while it is above zero says running.
 	execRunning int
-	// execNotStarted is the words of a runtime that could not start the
-	// process of the exec: the engine writes them where the output goes,
-	// ends the stream, and gives the exec the status 127 and no process.
-	execNotStarted     string
-	execNotStartedSeen int
-	// execWordsOn is the output that the words go to: 1, as Docker writes
-	// them, or 2, as Podman does. Zero is 1.
-	execWordsOn byte
 	// execRan is a program that ran and ended at once, on an engine that,
 	// as Podman, then gives no process ID: its output and its status.
-	execRan *ranExec
-	// execPid is the process ID that a look at a running exec gives.
-	execPid  int
+	execRan  *ranExec
 	requests []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
@@ -363,27 +353,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case p == "/exec/e1/json":
 		f.mu.Lock()
-		notStarted := f.execNotStarted != ""
-		f.mu.Unlock()
-		f.mu.Lock()
-		ran, pid := f.execRan, f.execPid
+		ran := f.execRan
 		f.mu.Unlock()
 		if ran != nil {
-			fmt.Fprintf(w, `{"ID":"e1","Running":false,"ExitCode":%d,"Pid":%d}`, ran.code, pid)
-			return
-		}
-		if notStarted {
-			// Docker marks the exec running before it tries the process, and
-			// a first look can come then.
-			f.mu.Lock()
-			first := f.execNotStartedSeen == 0
-			f.execNotStartedSeen++
-			f.mu.Unlock()
-			if first {
-				io.WriteString(w, `{"ID":"e1","Running":true,"Pid":0}`)
-				return
-			}
-			io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":127,"Pid":0}`)
+			fmt.Fprintf(w, `{"ID":"e1","Running":false,"ExitCode":%d,"Pid":0}`, ran.code)
 			return
 		}
 		f.mu.Lock()
@@ -417,22 +390,14 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer conn.Close()
 		rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 		f.mu.Lock()
-		words, on, ran := f.execNotStarted, f.execWordsOn, f.execRan
+		ran := f.execRan
 		f.mu.Unlock()
 		if ran != nil {
-			words, on = ran.out, 1
-		}
-		if words != "" || ran != nil {
-			// What Docker does: the words where the output goes, as one chunk
-			// of the output without a terminal, and the end of the stream.
-			// Podman writes them on the error output.
-			if on == 0 {
-				on = 1
-			}
+			// The output of the program, and the end of the stream.
 			if tty {
-				rw.WriteString(words)
-			} else if words != "" {
-				rw.Write(muxFrame(on, []byte(words)))
+				rw.WriteString(ran.out)
+			} else if ran.out != "" {
+				rw.Write(muxFrame(1, []byte(ran.out)))
 			}
 			rw.Flush()
 			return
@@ -1303,36 +1268,20 @@ func TestAStreamOfASessionThatIsCutSaysSo(t *testing.T) {
 	}
 }
 
-// A session whose program the engine could not start is a NotStarted with
-// the words of the engine, and no stream: handed back, the stream would carry
-// those words as what the program wrote.
-func TestASessionWhoseProgramTheEngineCouldNotStartIsNotStarted(t *testing.T) {
-	const words = "OCI runtime exec failed: exec failed: unable to start container process: exec: \"make\": executable file not found in $PATH: unknown"
-	for _, tty := range []bool{false, true} {
-		f, d := startFakeAPI(t)
-		f.execNotStarted = words
-		var s *ExecStream
-		var err error
-		if tty {
-			s, err = d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"make"}}, 80, 24)
-		} else {
-			s, err = d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"make"}})
-		}
-		var ns *NotStarted
-		if !errors.As(err, &ns) || ns.Text != words || ns.Code != 127 {
-			if s != nil {
-				s.Close()
-			}
-			t.Fatalf("terminal %v: %v (%T), want a NotStarted with the words and 127", tty, err, err)
+// A program that ran and ended at once keeps its output and its status,
+// also on an engine that then gives no process ID, and also where it wrote
+// the words of a runtime that could not start a process. Podman is such an
+// engine. No status, no process ID and no bytes that a program can write
+// make the engine say that a program did not start.
+func TestAProgramThatRanKeepsItsStatusOnAnEngineThatGivesNoProcessID(t *testing.T) {
+	var cases []ranExec
+	for _, out := range []string{"", "out\n", "Error: crun: x\n", "OCI runtime exec failed: exec failed: unable to start container process: exec: \"x\": executable file not found in $PATH: unknown\n",
+		strings.Repeat("Error: crun: x\n", 4096/15), strings.Repeat("OCI runtime exec failed\n", 4096/24)} {
+		for _, code := range []int{0, 1, 126, 127, 137} {
+			cases = append(cases, ranExec{out, code})
 		}
 	}
-}
-
-// A program that ran and ended at once keeps its output and its status,
-// also on an engine that then gives no process ID and a status that Docker
-// gives an exec it could not start. Podman is such an engine.
-func TestAProgramThatRanKeepsItsStatusOnAnEngineThatGivesNoProcessID(t *testing.T) {
-	for _, tc := range []ranExec{{"out\n", 127}, {"", 126}, {"", 137}, {"Error: my own words\n", 126}} {
+	for _, tc := range cases {
 		for _, tty := range []bool{false, true} {
 			f, d := startFakeAPI(t)
 			f.execRan = &tc
@@ -1370,46 +1319,39 @@ func TestAProgramThatRanKeepsItsStatusOnAnEngineThatGivesNoProcessID(t *testing.
 	}
 }
 
-// Podman gives its word that the process did not start on the error output.
-func TestTheWordsOfPodmanThatTheProcessDidNotStartAreNotStarted(t *testing.T) {
-	const words = "Error: crun: executable file `make` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found"
-	f, d := startFakeAPI(t)
-	f.execNotStarted, f.execWordsOn = words, 2
-	_, err := d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"make"}})
-	var ns *NotStarted
-	if !errors.As(err, &ns) || ns.Text != words {
-		t.Fatalf("%v (%T)", err, err)
-	}
-}
-
-// The stream of a helper that the engine could not start is that
-// NotStarted; the same words from a helper that the engine says started are
-// not taken for the engine's.
-func TestTheHelperStreamIsNotStartedOnlyOnTheEnginesWord(t *testing.T) {
-	const words = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received"
-	f, d := startFakeAPI(t)
-	f.execNotStarted = words
-	s, err := d.Exec(context.Background(), "c1", ExecSpec{Argv: []string{"/.boxfork/guest", "run"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = io.ReadAll(s.Stdout)
-	s.Close()
-	var ns *NotStarted
-	if !errors.As(err, &ns) || ns.Text != words {
-		t.Fatalf("the engine's word: %v (%T)", err, err)
-	}
-
-	f, d = startFakeAPI(t)
-	f.execRan = &ranExec{out: words + "\n", code: 0}
-	f.execPid = 42
-	s, err = d.Exec(context.Background(), "c1", ExecSpec{Argv: []string{"/.boxfork/guest", "run"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = io.ReadAll(s.Stdout)
-	s.Close()
-	if errors.As(err, &ns) || err == nil {
-		t.Fatalf("a helper that started and wrote the words: %v (%T), want an error that is not a NotStarted", err, err)
+// A session in a sandbox whose helper has the start command starts through
+// it: the helper enters the directory and starts the program, so it is the
+// one that says why a program could not start. Without the command, the
+// engine starts the program in the directory, as before.
+func TestASessionStartsThroughTheHelperWhereItHasTheStartCommand(t *testing.T) {
+	start := []string{"/.boxfork/guest", "start", "--cwd", "/work", "--", "make", "all"}
+	for _, tc := range []struct {
+		spec    ExecSpec
+		cmd     []any
+		workDir string
+	}{
+		{ExecSpec{Argv: []string{"make", "all"}, WorkingDir: "/work", Start: start}, []any{"/.boxfork/guest", "start", "--cwd", "/work", "--", "make", "all"}, ""},
+		{ExecSpec{Argv: []string{"make", "all"}, WorkingDir: "/work"}, []any{"make", "all"}, "/work"},
+	} {
+		for _, tty := range []bool{false, true} {
+			f, d := startFakeAPI(t)
+			var s *ExecStream
+			var err error
+			if tty {
+				s, err = d.ExecTTY(context.Background(), "c1", tc.spec, 80, 24)
+			} else {
+				s, err = d.ExecPipes(context.Background(), "c1", tc.spec)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+			f.mu.Lock()
+			body := f.execBody
+			f.mu.Unlock()
+			if !reflect.DeepEqual(body["Cmd"], tc.cmd) || body["WorkingDir"] != tc.workDir {
+				t.Errorf("start %v, terminal %v: the engine was asked for %v in %q, want %v in %q", tc.spec.Start != nil, tty, body["Cmd"], body["WorkingDir"], tc.cmd, tc.workDir)
+			}
+		}
 	}
 }

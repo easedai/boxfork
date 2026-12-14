@@ -398,7 +398,6 @@ func makeOpenAPI(t *testing.T, version string) []byte {
 			{"properties", obj{
 				{"code", obj{{"$ref", "#/components/schemas/ErrorCode"}}},
 				{"message", obj{{"type", "string"}, {"description", "Text for a person."}}},
-				{"exit_code", obj{{"type", "integer"}, {"description", "Only with the code not_started: the status that a shell gives the program, 127 for one that is not there and 126 for one that cannot be executed."}}},
 			}},
 			{"required", []string{"code", "message"}},
 		}}}},
@@ -863,7 +862,7 @@ func errorCodes(t *testing.T) map[string][]int {
 			if !ok {
 				return true
 			}
-			if fun, ok := call.Fun.(*ast.Ident); !ok || !(fun.Name == "WriteError" && len(call.Args) == 4 || fun.Name == "WriteErrorStatus" && len(call.Args) == 5) {
+			if fun, ok := call.Fun.(*ast.Ident); !ok || !(fun.Name == "WriteError" && len(call.Args) == 4) {
 				return true
 			}
 			at := fset.Position(call.Pos())

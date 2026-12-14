@@ -830,11 +830,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			}
 			// The snapshot of a setup that finished is a whole cache, and
 			// the next run of the same setup uses it.
-			var apiErr *client.Error
-			if errors.As(ran, &apiErr) && apiErr.Code == sandbox.CodeNotStarted {
-				// The daemon says what is missing; that is no refusal.
-				return notStartedStatus(fmt.Errorf("%w\nboxfork: the program never started, so nothing of this run is left here", ran))
-			}
 			return fmt.Errorf("the session of the program was refused: %w", ran)
 		}
 		// The program never ended by itself: the session was cut short, or

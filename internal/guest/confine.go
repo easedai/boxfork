@@ -87,45 +87,30 @@ type ConfineSpec struct {
 	// Env is the whole environment of the target: the launcher passes on
 	// nothing of its own.
 	Env []string `json:"env,omitempty"`
-	// Status says that descriptor ConfineStatusFD is a pipe of the daemon:
-	// see there. Without it the launcher writes no status, because that
-	// descriptor is then one that it opened itself.
-	Status bool `json:"status,omitempty"`
 }
 
-// ConfineStatusFD is the descriptor the launcher says on why the target did
-// not start: one line of JSON ConfineStatus, before it ends. It is closed by
-// the exec of the target, so a daemon that reads it to its end and gets
-// nothing knows that the target started. The output of the target is no
-// place for this: it is the program's own, and a person reads it as what
-// the program wrote.
-const ConfineStatusFD = 4
-
-// ConfineStatus is why the launcher did not start its target.
-type ConfineStatus struct {
-	// Why is what the launcher found by looking (see Look). Empty, it says
-	// that no file was at fault.
-	Why   *Why   `json:"why,omitempty"`
-	Error string `json:"error"`
+// targetErr is a target of the launcher that did not start: the sentence
+// that the launcher writes for it, and the status that a shell gives it.
+// The launcher writes the sentence where the target writes its own errors,
+// after "boxfork: ", and ends with the status: the program of a session
+// then ends as a program that a shell could not start does.
+type targetErr struct {
+	msg  string
+	code int
 }
 
-// confineErr is a failure of the launcher that knows why.
-type confineErr struct {
-	why Why
-	err error
-}
+func (e *targetErr) Error() string { return e.msg }
 
-// withWhy gives err the reason that Look finds for name in dir, where it
-// finds one.
-func withWhy(err error, name, search, dir string) error {
-	if why := Look(name, search, dir); why != (Why{}) {
-		return &confineErr{why: why, err: err}
-	}
-	return err
-}
+// InstallInProcessMode is where a program that a sandbox of the process
+// isolation mode does not have comes from.
+const InstallInProcessMode = "no directory of the PATH of the sandbox holds it. In the process isolation mode a sandbox has the programs of the container that the daemon runs in; install it there, or give its full path"
 
-func (e *confineErr) Error() string { return e.err.Error() }
-func (e *confineErr) Unwrap() error { return e.err }
+// notTarget is the targetErr of name, which did not start in dir: err is
+// what the kernel said, and the look says the cause where it finds one.
+func notTarget(name, search, dir string, err error) error {
+	msg, code := NotStarted(Look(name, search, dir), name, dir, InstallInProcessMode, err)
+	return &targetErr{msg: msg, code: code}
+}
 
 // PortRange is a range of TCP ports, both ends included.
 type PortRange struct {

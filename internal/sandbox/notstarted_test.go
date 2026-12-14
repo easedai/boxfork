@@ -1,13 +1,20 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
@@ -18,131 +25,90 @@ import (
 // plain container. A reader of frames read "CI r" of them as a length.
 const engineWords = "OCI runtime exec failed: exec failed: unable to start container process: procReady not received\r\n"
 
-// Every stream of the helper (a command over the kept connection or over a
-// connection of its own, a streamed command, a file call) whose engine says
-// that it could not start the helper says that the sandbox could not start
-// a process, with the engine's words marked, and never gives a frame size.
-func TestAStreamThatCarriesTheWordsOfTheEngineSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
-	ctx := context.Background()
-	check := func(t *testing.T, what string, err error) {
-		t.Helper()
-		var ns *NotStartedError
-		if !errors.As(err, &ns) {
-			t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
-		}
-		if !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). ") || !strings.HasSuffix(ns.Msg, `The engine or the sandbox said: "procReady not received"`) || strings.Contains(ns.Msg, "frame") || strings.Contains(ns.Msg, "OCI runtime") {
-			t.Fatalf("%s: %q", what, ns.Msg)
-		}
+// limitSaid checks the error of a helper that a sandbox at its limit of
+// processes could not start: the limit is the sentence, the words follow
+// it, and no size of a frame is in it.
+func limitSaid(t *testing.T, what string, err error, words string) {
+	t.Helper()
+	var ns *NotStartedError
+	if !errors.As(err, &ns) {
+		t.Fatalf("%s: %v (%T), want a NotStartedError", what, err, err)
 	}
+	if !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). End some of its processes") || !strings.HasSuffix(ns.Msg, `The engine or the sandbox said: "`+words+`"`) || strings.Contains(ns.Msg, "frame") {
+		t.Fatalf("%s: %q", what, ns.Msg)
+	}
+}
+
+// calls are the calls of a client that start the helper: a command over the
+// kept connection and over a connection of its own, a streamed command, and
+// the file calls.
+func helperCalls(e *env, id string) map[string]func() error {
+	ctx := context.Background()
+	return map[string]func() error{
+		"a command": func() error {
+			_, err := e.m.Run(ctx, id, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
+			return err
+		},
+		"a streamed command": func() error {
+			p, err := e.m.Exec(ctx, id, guest.RunSpec{Cmd: "echo hi"})
+			if err != nil {
+				return err
+			}
+			defer p.Close()
+			_, err = p.Next()
+			return err
+		},
+		"a file call":       func() error { _, err := e.m.Stat(ctx, id, "/etc/hostname"); return err },
+		"a read of a file":  func() error { _, _, err := e.m.ReadFile(ctx, id, "/etc/hostname", ""); return err },
+		"a write of a file": func() error { _, err := e.m.WriteFile(ctx, id, "/tmp/x", 0o644, strings.NewReader("x")); return err },
+	}
+}
+
+// A stream of the helper that carries the words of an engine in place of
+// its first frame, and then ends, is a helper that the sandbox could not
+// start: each call says so, with the words of the engine, and never gives a
+// size of a frame.
+func TestAStreamThatEndsBeforeItsFirstFrameIsAHelperThatDidNotStart(t *testing.T) {
 	for _, idle := range []time.Duration{0, -1} {
 		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
 		sb := mustCreate(t, e.m, CreateRequest{})
-		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(notStartedReader{}) }
-		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
-		check(t, "a command, connection kept: "+map[bool]string{true: "yes", false: "no"}[idle == 0], err)
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(engineWords)) }
+		for what, call := range helperCalls(e, sb.ID) {
+			limitSaid(t, fmt.Sprintf("%s, kept %v", what, idle == 0), call(), "procReady not received")
+		}
+		// A helper that answers is still read as one.
+		e.eng.ExecHook = nil
+		res, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
+		if err != nil || res.Stdout != "hi\n" {
+			t.Fatalf("a command after the engine is back: %+v, %v", res, err)
+		}
 	}
+}
 
-	e := setup(t, 0, nil)
+// errReader gives an error at its first read, as the reader of an engine
+// whose stream failed does.
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+// The error of the first read of a stream reaches the client: it is the
+// one word of the engine on why the helper did not start.
+func TestTheErrorOfTheFirstReadIsCarried(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
 	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(notStartedReader{}) }
-	p, err := e.m.Exec(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"})
-	if err != nil {
-		t.Fatal(err)
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		return fakeHelper(errReader{errors.New("fork: resource temporarily unavailable")})
 	}
-	_, err = p.Next()
-	p.Close()
-	check(t, "a streamed command", err)
-	_, err = e.m.Stat(ctx, sb.ID, "/etc/hostname")
-	check(t, "a file call", err)
-	_, _, err = e.m.ReadFile(ctx, sb.ID, "/etc/hostname", "")
-	check(t, "a read of a file", err)
-
-	// A helper that answers is still read as one: the first check takes
-	// nothing of its frames.
-	e.eng.ExecHook = nil
-	res, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
-	if err != nil || res.Stdout != "hi\n" {
-		t.Fatalf("a command after the engine is back: %+v, %v", res, err)
-	}
-}
-
-// A command whose program, or whose directory, is not in the sandbox says
-// which, in the same words over each connection.
-func TestACommandThatCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
-	for _, idle := range []time.Duration{0, -1} {
-		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
-		sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
-		for _, tc := range []struct {
-			spec guest.RunSpec
-			want string
-		}{
-			{guest.RunSpec{Argv: []string{"no-such-program-here", "x"}}, `the program "no-such-program-here" is not in the sandbox: the image ubuntu:24.04 does not have it`},
-			{guest.RunSpec{Argv: []string{"/no/such/program"}}, `the program "/no/such/program" is not in the sandbox`},
-			{guest.RunSpec{Cmd: "ls", Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`},
-			{guest.RunSpec{Argv: []string{"ls"}, Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`},
-		} {
-			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(res.Error, tc.want) || res.ExitCode != 127 {
-				t.Errorf("kept %v, %+v: error %q, exit %d; want %q and 127", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want)
-			}
-			if strings.Contains(res.Error, "fork/exec") {
-				t.Errorf("kept %v, %+v: %q names the start of a process", idle == 0, tc.spec, res.Error)
-			}
-		}
-	}
-}
-
-// The program of a session that the engine could not start is an error of
-// the session, which says what is not in the sandbox.
-func TestASessionWhoseProgramCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
-	e := setup(t, 0, nil)
-	sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
-	for _, tc := range []struct {
-		req  ShellRequest
-		want string
-	}{
-		{ShellRequest{Argv: []string{"not-installed-make"}}, `the program "not-installed-make" is not in the sandbox: the image ubuntu:24.04`},
-		{ShellRequest{Argv: []string{"not-installed-make"}, Terminal: true}, `the program "not-installed-make" is not in the sandbox`},
-		{ShellRequest{Argv: []string{"sh"}, Cwd: "/not-there/dir"}, `the directory "/not-there/dir" is not in the sandbox`},
-	} {
-		sh, err := e.m.Shell(context.Background(), sb.ID, tc.req)
-		if err == nil {
-			sh.Close()
-			t.Fatalf("%+v: the session opened", tc.req)
-		}
-		var ns *NotStartedError
-		if !errors.As(err, &ns) || !strings.HasPrefix(ns.Msg, tc.want) || strings.Contains(ns.Msg, "OCI") {
-			t.Errorf("%+v: %v (%T), want %q", tc.req, err, err, tc.want)
-		}
-	}
-	// What did not start holds no place of the sandbox's sessions.
-	sh, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
-	if err != nil {
-		t.Fatalf("a session after the refusals: %v", err)
-	}
-	sh.Close()
-}
-
-// A port bridge whose helper the engine could not start says so.
-func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
-	e := setup(t, 0, nil)
-	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords, Code: 126})
-	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
-	var ns *NotStartedError
-	if !errors.As(err, &ns) || !strings.Contains(ns.Msg, `could not start a process: it is at its limit of processes (4096). `) || !strings.Contains(ns.Msg, `"procReady not received"`) {
-		t.Fatalf("%v (%T)", err, err)
+	for what, call := range helperCalls(e, sb.ID) {
+		limitSaid(t, what, call(), "fork: resource temporarily unavailable")
 	}
 }
 
 // A helper that the engine started and that ended before its first frame,
-// saying why on its error output, is a process that the sandbox could not
+// saying why on its error output, is a helper that the sandbox could not
 // start: in the process isolation mode a sandbox at its limit of processes
 // gives the helper no thread, and its runtime ends with a trace.
-func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
+func TestAHelperThatEndsBeforeItsFirstFrameSaysWhatItSaid(t *testing.T) {
 	const crash = "runtime: failed to create new OS thread (have 2 already; errno=11)\nruntime: may need to increase max user processes (ulimit -u)\nfatal error: newosproc\n\nruntime stack:\nruntime.throw(...)"
 	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
 	sb := mustCreate(t, e.m, CreateRequest{})
@@ -151,82 +117,283 @@ func TestAHelperThatEndsBeforeItsFirstFrameSaysTheSandboxCouldNotStartAProcess(t
 		s.Stderr = func() string { return crash }
 		return s
 	}
-	for what, call := range map[string]func() error{
-		"a command": func() error {
-			_, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "true"}, nil, 1<<20)
-			return err
-		},
-		"a file call": func() error { _, err := e.m.Stat(context.Background(), sb.ID, "/etc/hostname"); return err },
-	} {
-		err := call()
-		var ns *NotStartedError
-		if !errors.As(err, &ns) || !strings.HasPrefix(ns.Msg, "the sandbox could not start a process: it is at its limit of processes (4096). End some of its processes") || !strings.HasSuffix(ns.Msg, `The helper said: "runtime: failed to create new OS thread (have 2 already; errno=11)"`) || strings.Contains(ns.Msg, "runtime stack") {
-			t.Errorf("%s: %v (%T)", what, err, err)
-		}
+	for what, call := range helperCalls(e, sb.ID) {
+		limitSaid(t, what, call(), "runtime: failed to create new OS thread (have 2 already; errno=11)")
 	}
-}
-
-// A program that the launcher did not start for another reason than a
-// missing file says that reason, and does not say that the program or a
-// limit is the cause.
-func TestASessionRefusedForAnotherReasonSaysThatReason(t *testing.T) {
-	e := setup(t, 0, nil)
-	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "entering /x to start in it: permission denied", Code: 126, Why: &guest.Why{}})
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Argv: []string{"pwd"}, Cwd: "/x"})
+	// Words about another cause name no limit.
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		s := fakeHelper(strings.NewReader(""))
+		s.Stderr = func() string { return "Error: crun: exec format error" }
+		return s
+	}
+	err := helperCalls(e, sb.ID)["a command"]()
 	var ns *NotStartedError
-	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the program "pwd". The engine or the sandbox said: "entering /x to start in it: permission denied"` || ns.ExitCode != 126 {
+	if !errors.As(err, &ns) || ns.Msg != `the sandbox could not start the helper of boxfork, so nothing ran. The engine or the sandbox said: "crun: exec format error"` {
 		t.Fatalf("%v (%T)", err, err)
 	}
 }
 
-// notStartedReader is the stream of a helper whose engine says, at the first
-// read, that it could not start it, as the Docker driver does.
-type notStartedReader struct{}
-
-func (notStartedReader) Read([]byte) (int, error) {
-	return 0, &engine.NotStarted{Text: strings.TrimSpace(engineWords), Code: 126}
+// A command whose helper started and sent its first frame did start: a
+// stream that ends after it is a lost connection, and not a helper that
+// did not start.
+func TestAStreamThatEndsAfterItsFirstFrameIsNoHelperThatDidNotStart(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var started bytes.Buffer
+	guest.WriteFrame(&started, guest.FrameStarted, []byte(`{"pid":7}`))
+	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+		s := fakeHelper(bytes.NewReader(started.Bytes()))
+		s.Stderr = func() string { return "OCI runtime exec failed: x" }
+		return s
+	}
+	_, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "true"}, nil, 1<<20)
+	var ns *NotStartedError
+	if err == nil || errors.As(err, &ns) || !strings.HasPrefix(err.Error(), "the command's connection to the sandbox was lost") {
+		t.Fatalf("%v (%T)", err, err)
+	}
 }
 
-// Words that only an engine writes, from a helper whose engine did not say
-// that it could not start it, are not taken for the engine's: the client
-// gets no words of the sandbox in a message of the daemon, and no size of a
-// frame.
-func TestTheWordsOfAHelperThatTheEngineStartedAreNotShown(t *testing.T) {
-	const forged = "OCI runtime exec failed: \u202ethis came from the sandbox\u009b"
-	ctx := context.Background()
-	for _, idle := range []time.Duration{0, -1} {
-		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
-		sb := mustCreate(t, e.m, CreateRequest{})
-		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(strings.NewReader(forged)) }
-		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo hi"}, nil, 1<<20)
-		_, serr := e.m.Stat(ctx, sb.ID, "/etc/hostname")
-		for what, err := range map[string]error{"a command": err, "a file call": serr} {
-			if err == nil || strings.Contains(err.Error(), "came from the sandbox") || strings.Contains(err.Error(), "frame too large") {
-				t.Errorf("%s, kept %v: %v", what, idle == 0, err)
+// A port bridge whose helper the engine could not start says so.
+func TestABridgeWhoseHelperCannotStartSaysTheSandboxCouldNotStartAProcess(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecPipes", &engine.NotStarted{Text: engineWords})
+	_, err := e.m.Bridge(context.Background(), sb.ID, 8080)
+	limitSaid(t, "a bridge", err, "procReady not received")
+}
+
+// A session is not refused for a fault of its program, and the daemon does
+// not look at what it writes: the program of a session of a sandbox of this
+// build starts through the start command of the helper, which says why a
+// program could not start. The program of a sandbox of an earlier build,
+// whose helper has no such command, starts as before.
+func TestASessionStartsThroughTheHelperOfASandboxOfThisBuild(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var got []engine.ExecSpec
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		got = append(got, spec)
+		return nil
+	}
+	req := ShellRequest{Argv: []string{"make", "all"}, Cwd: "/work"}
+	for _, terminal := range []bool{false, true} {
+		req.Terminal = terminal
+		session(t, e.m, sb.ID, req)
+	}
+	want := []string{guest.Path, "start", "--cwd", "/work", "--", "make", "all"}
+	if len(got) != 2 || !slices.Equal(got[0].Start, want) || !slices.Equal(got[1].Start, want) || !slices.Equal(got[0].Argv, req.Argv) {
+		t.Fatalf("the sessions were started as %+v, want through %v", got, want)
+	}
+
+	// A sandbox that an earlier build started: its record has no helper.
+	e.m.mu.Lock()
+	e.m.boxes[sb.ID].Helper = ""
+	e.m.mu.Unlock()
+	got = nil
+	session(t, e.m, sb.ID, req)
+	if len(got) != 1 || got[0].Start != nil || got[0].WorkingDir != "/work" {
+		t.Fatalf("a session of a sandbox of an earlier build was started as %+v", got)
+	}
+}
+
+// The words of a sandbox reach no client as they came: each path that puts
+// words of the helper or of the engine into an error, an event or an answer
+// takes out the characters that act on a terminal or turn text around, and
+// cuts the words. The table is each such path, driven by a helper that
+// something in the sandbox replaced.
+func TestWordsOfTheSandboxAreClean(t *testing.T) {
+	junk := "\x1b]0;PWNED\x07\x1b[31mred ‮evil​\u009b" + strings.Repeat("B", 1<<20)
+	frame := func(typ byte, v any) []byte {
+		p, _ := json.Marshal(v)
+		var b bytes.Buffer
+		guest.WriteFrame(&b, typ, p)
+		return b.Bytes()
+	}
+	started := frame(guest.FrameStarted, guest.Started{PID: 7})
+	type said struct {
+		stdout []byte
+		stderr string
+	}
+	for _, tc := range []struct {
+		what string
+		said said
+		spec guest.RunSpec
+		// file is a file call rather than a command.
+		file bool
+	}{
+		{"the words in place of the first frame", said{[]byte(junk), ""}, guest.RunSpec{Cmd: "true"}, false},
+		{"the error output of a helper that ended before its first frame", said{nil, junk}, guest.RunSpec{Cmd: "true"}, false},
+		{"the error output of a helper that ended after its first frame", said{started, junk}, guest.RunSpec{Cmd: "true"}, false},
+		{"the error of an exit frame", said{frame(guest.FrameExit, guest.Exit{ExitCode: 0, Error: junk}), ""}, guest.RunSpec{Argv: []string{"x"}}, false},
+		{"the interpreter of an exit frame", said{frame(guest.FrameExit, guest.Exit{ExitCode: 126, Error: "x", Why: &guest.Why{Reason: guest.ReasonNoInterpreter, Interpreter: junk}}), ""}, guest.RunSpec{Argv: []string{"x"}}, false},
+		{"the user of an exit frame", said{frame(guest.FrameExit, guest.Exit{ExitCode: 126, Error: "x", Why: &guest.Why{Reason: guest.ReasonDirDenied, User: junk}}), ""}, guest.RunSpec{Argv: []string{"x"}, Cwd: "/root"}, false},
+		{"a reason of an exit frame that this build does not know", said{frame(guest.FrameExit, guest.Exit{ExitCode: 126, Error: junk, Why: &guest.Why{Reason: junk}}), ""}, guest.RunSpec{Argv: []string{"x"}}, false},
+		{"the signal of an exit frame", said{frame(guest.FrameExit, guest.Exit{ExitCode: 137, Signal: junk}), ""}, guest.RunSpec{Cmd: "true"}, false},
+		{"an exit frame that is not JSON", said{append(slices.Clone(started), []byte{guest.FrameExit, 0, 0, 0, 3, 0x1b, '[', '2'}...), ""}, guest.RunSpec{Cmd: "true"}, false},
+		{"the words in place of a file answer", said{[]byte(junk), ""}, guest.RunSpec{}, true},
+		{"the error output of a helper that ended before its file answer", said{nil, junk}, guest.RunSpec{}, true},
+		{"the message of a file answer", said{[]byte(`{"ok":false,"code":"not_found","message":` + string(mustJSON(junk)) + "}\n"), ""}, guest.RunSpec{}, true},
+	} {
+		for _, idle := range []time.Duration{0, -1} {
+			if tc.file && idle == 0 {
+				continue
+			}
+			e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+			sb := mustCreate(t, e.m, CreateRequest{})
+			e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
+				if len(spec.Argv) > 1 && spec.Argv[1] == "serve" {
+					// The kept connection: a helper that says hello and
+					// then what the case says, for the command.
+					return keptSaying(tc.said.stdout, tc.said.stderr)
+				}
+				s := fakeHelper(bytes.NewReader(tc.said.stdout))
+				s.Stderr = func() string { return tc.said.stderr }
+				return s
+			}
+			var texts []string
+			var status []int
+			if tc.file {
+				_, err := e.m.Stat(context.Background(), sb.ID, "/etc/hostname")
+				texts = append(texts, errText(err))
+			} else {
+				res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
+				texts = append(texts, errText(err), res.Error, res.Signal)
+				if err == nil && res.Error != "" {
+					status = append(status, res.ExitCode)
+				}
+				if idle != 0 {
+					p, err := e.m.Exec(context.Background(), sb.ID, tc.spec)
+					if err == nil {
+						for {
+							ev, err := p.Next()
+							if err != nil {
+								texts = append(texts, errText(err))
+								break
+							}
+							if ev.Exit != nil {
+								texts = append(texts, ev.Exit.Error, ev.Exit.Signal)
+								if ev.Exit.Error != "" {
+									status = append(status, ev.Exit.ExitCode)
+								}
+							}
+						}
+						p.Close()
+					}
+				}
+			}
+			for _, text := range texts {
+				if bad := unclean(text); bad != "" {
+					t.Errorf("%s, kept %v: %s in %q", tc.what, idle == 0, bad, text[:min(len(text), 120)])
+				}
+			}
+			for _, code := range status {
+				if code == 0 {
+					t.Errorf("%s, kept %v: an error with the status 0, which says success", tc.what, idle == 0)
+				}
 			}
 		}
 	}
 }
 
-// Words of the sandbox's side in a message are cut short and have no
-// character that acts on a terminal.
-func TestWordsOfTheSandboxAreCutAndHaveNoControlCharacters(t *testing.T) {
-	got := sandboxWords("a\u009b31mb\u202ec\u200bd\x1b[2Je\n\"f\"" + strings.Repeat("x", 500))
-	for _, bad := range []string{"\u009b", "\u202e", "\u200b", "\x1b", "\n"} {
-		if strings.Contains(got, bad) {
-			t.Errorf("%q holds %q", got, bad)
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// unclean says what keeps text from being clean: a control or a format
+// character, or more than a message needs.
+func unclean(text string) string {
+	if len(text) > 1000 {
+		return fmt.Sprintf("%d bytes", len(text))
+	}
+	for _, r := range text {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+			return fmt.Sprintf("the character %U", r)
 		}
 	}
-	if n := len([]rune(got)); n > maxSandboxWords+5 || !strings.HasSuffix(got, `..."`) || !strings.HasPrefix(got, `"a 31mbcd [2Je 'f'`) {
-		t.Errorf("%q (%d characters)", got, n)
+	return ""
+}
+
+// keptSaying is the helper of a kept connection that says hello and then,
+// for the command that comes, what stdout holds as frames of `run` (each
+// put in a frame of `serve` for that command), and then ends with stderr.
+func keptSaying(stdout []byte, stderr string) *engine.ExecStream {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var done atomic.Bool
+	go func() {
+		hello, _ := json.Marshal(guest.Hello{Version: guest.Version})
+		guest.WriteMux(outW, guest.FrameHello, 0, hello)
+		typ, id, _, err := guest.ReadMux(inR)
+		if err == nil && typ == guest.FrameSpec {
+			r := bytes.NewReader(stdout)
+			for {
+				ft, p, err := guest.ReadFrame(r)
+				if err != nil {
+					break
+				}
+				guest.WriteMux(outW, ft, id, p)
+			}
+		}
+		done.Store(true)
+		outW.Close()
+	}()
+	return &engine.ExecStream{
+		Stdin:  inW,
+		Stdout: outR,
+		Stderr: func() string {
+			if done.Load() {
+				return stderr
+			}
+			return ""
+		},
+		Closer: closerFunc(func() error { inW.Close(); outR.Close(); return nil }),
+	}
+}
+
+// A command whose program, or whose directory, is not in the sandbox says
+// which, in the same words over each connection, with the status that a
+// shell gives.
+func TestACommandThatCannotStartSaysWhatIsNotInTheSandbox(t *testing.T) {
+	for _, idle := range []time.Duration{0, -1} {
+		e := setup(t, 0, func(c *Config) { c.ConnectionIdle = idle })
+		sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
+		for _, tc := range []struct {
+			spec guest.RunSpec
+			want string
+			code int
+		}{
+			{guest.RunSpec{Argv: []string{"no-such-program-here", "x"}}, `the program "no-such-program-here" is not in the sandbox: the image ubuntu:24.04 does not have it`, 127},
+			{guest.RunSpec{Argv: []string{"/no/such/program"}}, `the program "/no/such/program" is not in the sandbox`, 127},
+			{guest.RunSpec{Cmd: "ls", Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`, 126},
+			{guest.RunSpec{Argv: []string{"ls"}, Cwd: "/no/such/dir"}, `the directory "/no/such/dir" is not in the sandbox`, 126},
+		} {
+			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(res.Error, tc.want) || res.ExitCode != tc.code {
+				t.Errorf("kept %v, %+v: error %q, exit %d; want %q and %d", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want, tc.code)
+			}
+			if strings.Contains(res.Error, "fork/exec") || strings.Contains(res.Error, "/no/such/program\" is not in the sandbox: ") {
+				t.Errorf("kept %v, %+v: %q names the start of a process, or the PATH for a path", idle == 0, tc.spec, res.Error)
+			}
+		}
 	}
 }
 
 // A program that is there and cannot start is not called missing: the
 // message names the interpreter of a script, a directory that is a file,
-// and a file that may not be executed. The hint of the limit of processes
-// comes only with words about processes.
+// a directory as the program, and a file that may not be executed, each
+// with 126. The hint of the limit of processes comes only with words about
+// processes.
 func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "script")
@@ -246,22 +413,16 @@ func TestACommandThatCannotStartSaysTheTrueCause(t *testing.T) {
 		}{
 			{guest.RunSpec{Argv: []string{script}}, `is a script whose interpreter "/no/such/interpreter" is not in the sandbox`},
 			{guest.RunSpec{Argv: []string{plain}}, "is in the sandbox, but it is not executable"},
+			{guest.RunSpec{Argv: []string{dir}}, `"` + dir + `" is a directory and not a program`},
 			{guest.RunSpec{Cmd: "ls", Cwd: plain}, `"` + plain + `" is a file and not a directory`},
 		} {
 			res, err := e.m.Run(context.Background(), sb.ID, tc.spec, nil, 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(res.Error, tc.want) || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
-				t.Errorf("kept %v, %+v: %q, want %q", idle == 0, tc.spec, res.Error, tc.want)
+			if !strings.Contains(res.Error, tc.want) || res.ExitCode != 126 || strings.Contains(res.Error, "not in the sandbox: ") || strings.Contains(res.Error, "limit of processes") {
+				t.Errorf("kept %v, %+v: %q (%d), want %q and 126", idle == 0, tc.spec, res.Error, res.ExitCode, tc.want)
 			}
 		}
-	}
-	e := setup(t, 0, nil)
-	sb := mustCreate(t, e.m, CreateRequest{})
-	e.eng.SetFail("ExecTTY", &engine.NotStarted{Text: "OCI runtime exec failed: exec failed: unable to start container process: exec format error: unknown", Code: 126})
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Argv: []string{"sh"}})
-	if err == nil || strings.Contains(err.Error(), "limit of processes") {
-		t.Errorf("an exec format error: %v, want no hint of the limit of processes", err)
 	}
 }

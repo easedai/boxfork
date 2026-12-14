@@ -101,13 +101,16 @@ func TestOpenAPIFileHoldsForTheAnswersOfTheServer(t *testing.T) {
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/0"), req{header: upgrade("boxfork-port")}, 400)
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{}, 400)
 
-	// A program that the sandbox does not have, and a helper that the
-	// engine could not start: 409 not_started on the routes of terminals,
-	// ports and files. The test engine refuses a program whose name starts
-	// with "not-installed", as Docker does.
-	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["not-installed-make"]}`, header: upgrade("boxfork-shell")}, 409)
-	d.Engine.SetFail("ExecPipes", &engine.NotStarted{Text: "OCI runtime exec failed: procReady not received", Code: 126})
+	// A helper of boxfork that the sandbox could not start: 409
+	// not_started on the routes of terminals, ports and files. The engine
+	// answers the start with an error, or the stream of the helper ends
+	// before its first frame.
+	failed := &engine.NotStarted{Text: "starting a process of sandbox x: fork/exec: resource temporarily unavailable"}
+	d.Engine.SetFail("ExecTTY", failed)
+	d.Engine.SetFail("ExecPipes", failed)
+	c.call("POST", "/v1/sandboxes/{id}/shell", at("/shell"), req{json: `{"argv": ["make"]}`, header: upgrade("boxfork-shell")}, 409)
 	c.call("POST", "/v1/sandboxes/{id}/ports/{port}", at("/ports/8080"), req{header: upgrade("boxfork-port")}, 409)
+	d.Engine.SetFail("ExecTTY", nil)
 	d.Engine.SetFail("ExecPipes", nil)
 	d.Engine.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
 		return &engine.ExecStream{Stdin: io.Discard, Stdout: notStartedReader{}, Stderr: func() string { return "" }, Closer: io.NopCloser(nil)}
@@ -896,10 +899,10 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
-// notStartedReader is the stream of a helper whose engine says that it could
-// not start it, as the Docker driver does at the first read.
+// notStartedReader is the stream of a helper that the engine could not
+// start: Docker writes its words where the output goes, and ends it.
 type notStartedReader struct{}
 
-func (notStartedReader) Read([]byte) (int, error) {
-	return 0, &engine.NotStarted{Text: "OCI runtime exec failed: procReady not received", Code: 126}
+func (notStartedReader) Read(p []byte) (int, error) {
+	return copy(p, "OCI runtime exec failed: procReady not received"), io.EOF
 }

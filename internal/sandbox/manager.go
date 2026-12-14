@@ -161,6 +161,11 @@ type record struct {
 	// this, that freeze could be taken for a pause, or undo one.
 	opMu        sync.Mutex
 	ContainerID string `json:"container_id"`
+	// Helper is the version of the helper (guest.Version) in the container,
+	// which boot put there. A sandbox that an earlier build started has
+	// none: its helper is that build's, which may not have a command that
+	// this build uses (see startsThroughHelper).
+	Helper string `json:"helper,omitempty"`
 	// Fork is set on a copy while the fork that makes it has not finished.
 	// Such a copy is nobody's yet: it is not listed, and it is removed if
 	// the fork fails or the daemon stops before the fork is done.
@@ -1311,7 +1316,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		return Sandbox{}, err
 	}
 	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
-	rec.Layers, rec.UnsavedPaths = l.layers, l.unsaved
+	rec.Layers, rec.UnsavedPaths, rec.Helper = l.layers, l.unsaved, l.helper
 	if len(l.unsaved) > 0 {
 		// The host's idle time is not for a sandbox whose files a suspension
 		// would not all save.
@@ -1415,6 +1420,9 @@ type launch struct {
 	// has.
 	unsaved []string
 	layers  int
+	// helper is the version of the helper that the container has: the
+	// helper of this build, which boot puts in each container it makes.
+	helper string
 }
 
 // errFilesGone means the saved files a container was to be made from are no
@@ -1746,6 +1754,7 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	if err := eng.CopyIn(ctx, l.containerID, []engine.File{{Path: guest.Path, Mode: 0o755, Data: helper}}); err != nil {
 		return fail(fmt.Errorf("installing the sandbox helper: %w", err))
 	}
+	l.helper = guest.Version
 	if err := eng.Start(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("starting the sandbox: %w", err))
 	}

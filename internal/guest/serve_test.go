@@ -360,8 +360,10 @@ func TestServeReportsWhatCannotStartAndGoesOn(t *testing.T) {
 	if res := s.exit(3); res.exit.ExitCode != 127 || !strings.Contains(res.exit.Error, "decoding run spec") {
 		t.Fatalf("a spec that is not JSON: exit=%+v", res.exit)
 	}
+	// A directory to start in that is not there: 126, as a shell gives a
+	// program that cannot be executed.
 	s.start(4, RunSpec{Cmd: "true", Cwd: "/no/such/dir"})
-	if res := s.exit(4); res.exit.ExitCode != 127 || res.exit.Error == "" {
+	if res := s.exit(4); res.exit.ExitCode != 126 || !strings.Contains(res.exit.Error, `the directory "/no/such/dir" is not in the sandbox`) {
 		t.Fatalf("no such directory: exit=%+v", res.exit)
 	}
 	// A frame of a kind this helper does not know is passed over.

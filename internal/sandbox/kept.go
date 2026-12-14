@@ -108,10 +108,6 @@ func openKept(ctx context.Context, eng engine.Engine, containerID string, hello,
 	}
 	got := make(chan first, 1)
 	go func() {
-		if _, ok := guest.NotFrames(r); ok {
-			got <- first{err: errNotAFrame}
-			return
-		}
 		typ, _, p, err := guest.ReadMux(r)
 		got <- first{typ, p, err}
 	}()
@@ -119,9 +115,6 @@ func openKept(ctx context.Context, eng engine.Engine, containerID string, hello,
 	case f := <-got:
 		var said guest.Hello
 		switch {
-		case errors.As(f.err, new(*engine.NotStarted)), errors.Is(f.err, errNotAFrame):
-			stream.Close()
-			return nil, false, f.err
 		case f.err != nil:
 			detail := stream.Stderr()
 			stream.Close()
@@ -324,9 +317,9 @@ func (k *cmdConn) lost() error {
 	why := k.why
 	k.mu.Unlock()
 	if detail := k.stream.Stderr(); detail != "" {
-		msg += ": " + detail
+		msg += ": " + quoted(detail)
 	} else if why != nil && !errors.Is(why, io.EOF) && !errors.Is(why, io.ErrUnexpectedEOF) && !errors.Is(why, errKeptOver) {
-		msg += ": " + why.Error()
+		msg += ": " + quoted(why.Error())
 	}
 	return errors.New(msg)
 }
@@ -572,6 +565,13 @@ func (m *Manager) runKept(ctx context.Context, id string, spec guest.RunSpec, st
 		}
 		res, started, err := k.run(ctx, spec, stdin, limit)
 		if started {
+			if err == nil {
+				// The end of the command, as the helper reported it, made
+				// fit for a client as on a connection of its own (see
+				// Process.Next).
+				e := m.exitOf(id, spec, guest.Exit{ExitCode: res.ExitCode, Signal: res.Signal, TimedOut: res.TimedOut, Error: res.Error, Why: res.why})
+				res.ExitCode, res.Signal, res.Error, res.why = e.ExitCode, e.Signal, e.Error, nil
+			}
 			if err != nil && ctx.Err() == nil {
 				err = m.cutOff(id, err)
 				if l.wasCut() {

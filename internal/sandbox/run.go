@@ -33,9 +33,8 @@ type Process struct {
 	in     *guest.FrameWriter
 	out    *bufio.Reader
 	exited bool
-	// checked is set once the start of the stream was found to be the
-	// helper's: see guest.NotFrames. heard is set once a frame came.
-	checked, heard bool
+	// heard is set once the first frame came: see guest.First.
+	heard bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -77,9 +76,9 @@ func (p *Process) lost(err error) error {
 	}
 	msg := "the command's connection to the sandbox was lost"
 	if detail := p.stream.Stderr(); detail != "" {
-		msg += ": " + detail
+		msg += ": " + quoted(detail)
 	} else if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		msg += ": " + err.Error()
+		msg += ": " + quoted(err.Error())
 	}
 	return errors.New(msg)
 }
@@ -90,23 +89,26 @@ func (p *Process) Next() (Event, error) {
 		if p.exited {
 			return Event{}, io.EOF
 		}
-		if !p.checked {
-			p.checked = true
-			if _, ok := guest.NotFrames(p.out); ok {
-				return Event{}, errNotAFrame
-			}
-		}
-		typ, payload, err := guest.ReadFrame(p.out)
-		if err != nil {
-			if ns := (*engine.NotStarted)(nil); errors.As(err, &ns) {
-				return Event{}, p.m.helperNotStarted(p.id, ns.Text)
-			}
-			if !p.heard && !errors.Is(err, ErrReset) {
-				if said := firstLine(p.stream.Stderr()); said != "" {
-					// The helper ended before its first frame and said why
-					// on its error output.
-					return Event{}, p.m.helperEnded(p.id, said)
+		var typ byte
+		var payload []byte
+		var err error
+		if p.heard {
+			typ, payload, err = guest.ReadFrame(p.out)
+		} else {
+			err = guest.First(p.out, func(r io.Reader) error {
+				var rerr error
+				typ, payload, rerr = guest.ReadFrame(r)
+				if rerr == nil && !guest.FromHelper(typ) {
+					rerr = fmt.Errorf("the first frame has the type %#x", typ)
 				}
+				return rerr
+			})
+		}
+		if err != nil {
+			var none *guest.NoFrame
+			if errors.As(err, &none) && !errors.Is(err, ErrReset) {
+				// A sandbox that was killed meanwhile ends its streams too.
+				return Event{}, p.m.cutOff(p.id, p.m.noFrame(p.id, none, p.stream.Stderr()))
 			}
 			return Event{}, p.lost(err)
 		}
@@ -115,7 +117,7 @@ func (p *Process) Next() (Event, error) {
 		case guest.FrameStarted:
 			var s guest.Started
 			if err := json.Unmarshal(payload, &s); err != nil {
-				return Event{}, fmt.Errorf("bad frame from the sandbox helper: %w", err)
+				return Event{}, fmt.Errorf("bad frame from the sandbox helper: %s", quoted(err.Error()))
 			}
 			return Event{Type: "started", PID: s.PID}, nil
 		case guest.FrameStdout:
@@ -125,10 +127,10 @@ func (p *Process) Next() (Event, error) {
 		case guest.FrameExit:
 			var e guest.Exit
 			if err := json.Unmarshal(payload, &e); err != nil {
-				return Event{}, fmt.Errorf("bad frame from the sandbox helper: %w", err)
+				return Event{}, fmt.Errorf("bad frame from the sandbox helper: %s", quoted(err.Error()))
 			}
 			p.exited = true
-			e.Error = p.m.commandFailed(p.id, p.spec, &e)
+			e = p.m.exitOf(p.id, p.spec, e)
 			return Event{Type: "exit", Exit: &e}, nil
 		}
 		// An unknown frame type is from a newer helper: skip it.
@@ -222,15 +224,6 @@ func (m *Manager) cutOff(id string, err error) error {
 // The command goes down the connection the sandbox keeps for commands (see
 // kept.go) where it can, and gets a connection of its own where it cannot.
 func (m *Manager) Run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
-	res, err := m.run(ctx, id, spec, stdin, limit)
-	if err == nil && res.why != nil {
-		res.Error = m.commandFailed(id, spec, &guest.Exit{Error: res.Error, Why: res.why})
-		res.why = nil
-	}
-	return res, err
-}
-
-func (m *Manager) run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
 	if res, handled, err := m.runKept(ctx, id, spec, stdin, limit); handled {
 		return res, err
 	}

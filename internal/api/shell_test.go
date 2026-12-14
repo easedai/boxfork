@@ -330,8 +330,6 @@ func TestAShellSessionIsRefusedWithTheNormalErrorsBeforeTheUpgrade(t *testing.T)
 		{"the field cmd, which this route does not have", sb.ID, map[string]any{"cmd": []string{"/bin/sh"}}, http.StatusBadRequest, "invalid_request"},
 		{"a size for a session that asks for no terminal", sb.ID, map[string]any{"tty": false, "cols": 100}, http.StatusBadRequest, "invalid_request"},
 		{"a variable the daemon sets itself", sb.ID, map[string]any{"env": map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"}}, http.StatusBadRequest, "invalid_request"},
-		{"a program that the sandbox does not have", sb.ID, map[string]any{"argv": []string{"not-installed-make"}}, http.StatusConflict, "not_started"},
-		{"a directory that the sandbox does not have", sb.ID, map[string]any{"cwd": "/not-there/src"}, http.StatusConflict, "not_started"},
 	}
 	for _, tc := range cases {
 		status, body := c.askTerm(tc.id, tc.body)
