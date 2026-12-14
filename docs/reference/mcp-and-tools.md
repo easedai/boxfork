@@ -92,7 +92,8 @@ Rules:
 - Put only flags after `boxfork mcp`. A word that is not a flag stops the command with exit status 1, and the error names the word.
 - `-h` prints the flags and gives status 0. A flag error gives status 2.
 - An `--idle-timeout` of zero or less gives status 1.
-- A negative `--max-gpus` gives status 1. A `--gpu` larger than a `--max-gpus` that is not 0 also gives status 1, because the session sandbox can never start.
+- A negative `--max-gpus` gives status 1.
+- A `--gpu` larger than a `--max-gpus` that is not 0 gives status 2. The two flags cannot go together, because the session sandbox can never start.
 - A session name has 1 to 64 characters: letters, digits, `.`, `_` and `-`. A different name gives status 1.
 - If the command finds no API key, it starts all the same. `tools/list` works, and each tool call gives an error result that starts with `boxfork mcp cannot call a daemon:`.
   The text names the variable to set, and it tells the person to start the agent again. The command also writes the text to its log.

@@ -69,14 +69,14 @@ func askedTerminal(opts *client.ShellOptions) (own bool, err error) {
 	tty := own
 	switch {
 	case opt.tty && opt.noTTY:
-		return own, errors.New("--tty and --no-tty are two answers to one question; give one of them")
+		return own, wrongLine("--tty and --no-tty are two answers to one question; give one of them")
 	case opt.tty:
 		tty = true
 	case opt.noTTY:
 		tty = false
 	}
 	if !tty && (opt.cols != 0 || opt.rows != 0) {
-		return own, errors.New("--cols and --rows are the size of a terminal, and this session has none; leave them out, or add --tty")
+		return own, wrongLine("--cols and --rows are the size of a terminal, and this session has none; leave them out, or add --tty")
 	}
 	opts.TTY, opts.Cols, opts.Rows = &tty, opt.cols, opt.rows
 	if tty && own {

@@ -29,6 +29,14 @@ type exitError int
 
 func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
+// wrongLine is a command line that the flag package takes and that is wrong
+// all the same, such as two flags that cannot go together. Like a line that
+// the flag package refuses, it gives the status 2 and the syntax of the
+// command: nothing ran, and the person corrects the line.
+type wrongLine string
+
+func (e wrongLine) Error() string { return string(e) }
+
 // command is one client subcommand.
 type command struct {
 	usage string
@@ -963,7 +971,13 @@ func runCommand(name string, args []string) error {
 	catch := append([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}, catchable(syscall.SIGHUP)...)
 	ctx, stop := signal.NotifyContext(context.Background(), catch...)
 	defer stop()
-	return whenStopped(ctx, name, cmd.run(ctx, c, plain, *asJSON))
+	err = whenStopped(ctx, name, cmd.run(ctx, c, plain, *asJSON))
+	var line wrongLine
+	if errors.As(err, &line) {
+		fmt.Fprintf(os.Stderr, "boxfork: %s\nusage: boxfork %s\n", line, cmd.usage)
+		return exitError(2)
+	}
+	return err
 }
 
 // whenStopped gives the one message of a command that a signal stopped:
@@ -1068,7 +1082,9 @@ func runMCP(args []string) error {
 		return errors.New("--max-gpus cannot be negative")
 	}
 	if *maxGPUs > 0 && opt.gpu > *maxGPUs {
-		return fmt.Errorf("--gpu %d is more than --max-gpus %d: the session's own sandbox could never start", opt.gpu, *maxGPUs)
+		// Two flags that cannot go together: a wrong line, as in runCommand.
+		fmt.Fprintf(os.Stderr, "boxfork: --gpu %d is more than --max-gpus %d: the session's own sandbox could never start\nusage: boxfork mcp [flags]\n", opt.gpu, *maxGPUs)
+		return exitError(2)
 	}
 	if *name == "" {
 		*name = os.Getenv("BOXFORK_SESSION")

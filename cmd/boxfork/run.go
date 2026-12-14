@@ -575,6 +575,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
+	// The kind of session, which also says what a flag must not ask for:
+	// a line that is wrong is refused before the daemon is asked anything.
+	// Its directory is known when the sandbox is.
+	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
+	own, err := askedTerminal(&shell)
+	if err != nil {
+		return err
+	}
 	// Before anything is copied or made: the mode of the daemon decides
 	// where the program comes from and where the project goes.
 	info, err := c.Info(ctx)
@@ -616,13 +624,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			}
 			return err
 		}
-	}
-	// The kind of session, which also says what a flag must not ask for.
-	// Its directory is known when the sandbox is.
-	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
-	own, err := askedTerminal(&shell)
-	if err != nil {
-		return err
 	}
 	if missing := missingKeys(sp, opt.pass.env); len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "boxfork: %s is not given to the sandbox; pass it with --env %s if %s needs it, or let the program ask for its own login\n",

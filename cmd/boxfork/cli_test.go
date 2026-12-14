@@ -322,6 +322,30 @@ func TestCLIMistakes(t *testing.T) {
 	}
 }
 
+// Two flags that cannot go together make a wrong command line, as a flag
+// that the flag package refuses does: status 2, the reason and the syntax of
+// the command, and not one request to the daemon.
+func TestTwoFlagsThatCannotGoTogetherAreAWrongLine(t *testing.T) {
+	c, s := newStub(t, nil)
+	for _, tc := range []struct {
+		args []string
+		say  string
+	}{
+		{[]string{"shell", "--tty", "--no-tty", "sbx_x"}, "--tty and --no-tty are two answers to one question; give one of them\nusage: boxfork shell [flags] <sandbox> [-- command...]\n"},
+		{[]string{"run", "--tty", "--no-tty", "--image", "python:3.12", "--", "the-program"}, "--tty and --no-tty are two answers to one question; give one of them\nusage: boxfork run [flags] <recipe> [-- arguments...]\n"},
+		{[]string{"shell", "--no-tty", "--cols", "100", "sbx_x"}, "leave them out, or add --tty\nusage: boxfork shell "},
+		{[]string{"mcp", "--gpu", "2", "--max-gpus", "1"}, "--gpu 2 is more than --max-gpus 1: the session's own sandbox could never start\nusage: boxfork mcp [flags]\n"},
+	} {
+		o := c.run(tc.args...)
+		if o.status != 2 || !strings.Contains(o.stderr, tc.say) || o.stdout != "" {
+			t.Errorf("boxfork %v\n  gave status %d, stdout %q, stderr %q\n  want status 2 and stderr containing %q", tc.args, o.status, o.stdout, o.stderr, tc.say)
+		}
+	}
+	if sent := s.all(); len(sent) != 0 {
+		t.Errorf("a wrong line sent %d requests to the daemon, the first %+v", len(sent), sent[0])
+	}
+}
+
 func TestMCPCommandEndToEnd(t *testing.T) {
 	c := newCLI(t)
 	file := filepath.Join(c.dir, "from-agent.txt")
