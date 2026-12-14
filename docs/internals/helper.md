@@ -191,8 +191,9 @@ From there the helper and the engine talk in plain frames:
 | The engine | `FrameStdin` for the input of the program. `FrameStdinEOF` to close that input; a terminal ignores it. `FrameResize` with a JSON `TermSize` for a new size of the terminal. `FrameExitRead` once the engine read `FrameExit`. |
 | The helper | `FrameStdout` and `FrameStderr` with the output of the program, a maximum of 32 KiB each. `FrameExit` with the status, once the program ended. |
 
-When the program ends, the helper waits for each output to end, or to sit empty for 300 ms.
-An output that still holds bytes for a slow reader is not empty, so the reader gets all of them.
+When the program ends, the helper takes what each output holds into memory.
+It reads until the output is empty, for 4 MiB and 300 ms at most.
+It sends those bytes at the speed of the engine, with no bound in time, so a slow reader gets all of them. Then it lets go of the output.
 The reason is that the exec of Kubernetes ends only when the last process that holds its output closes it.
 A job that the program left in the background holds it, but the session ends with the program.
 
@@ -215,14 +216,20 @@ It keeps the rules of a terminal for its program, as `term` does (decision 45):
 - When the program ends, the group in the foreground of its terminal gets `SIGHUP`.
   An orphaned group of its session with a stopped process gets `SIGHUP` and then `SIGCONT`.
 - When the engine goes away, or the helper gets `SIGHUP` from `hangup`, it hangs the terminal up as `term` does.
-  The helper waits for the program for a maximum of 2 seconds, and does not kill it.
-  It then types `Ctrl-U` and `Ctrl-D` at the terminal, and ends, which closes its end of the terminal.
+  The helper waits for the program for a maximum of 2 seconds.
+  The terminal of gVisor ends no read when its far end closes, so `endTypedInput` then gives the end of the input.
+  In canonical mode, it drops what the terminal holds for the program, with `TCSETSF` on the end that the program has. Then it types the end-of-file character two times.
+  It does this again while a process that the hangup found in the foreground, or a parent of it in the session, is there.
 
-  The terminal of gVisor does not end a read that starts after its far end closed.
-  These characters end the read of a program that still reads it.
-  `Ctrl-U` drops a line that the person did not send, as Linux drops it at a hangup.
+  It does it four times 400 ms apart at most.
+
+  The drop removes a line that the person did not send, as a hangup of Linux removes it. The terminal of gVisor has no line kill character.
+  Such a process that is still there in a mode that is not canonical gets `SIGKILL`. No end reaches it without a key.
+  Then the helper ends, which closes its end of the terminal.
 - A stop of the program by a stop signal of the terminal is continued, as `term` does.
-- The output ends once the program ended. What an output held at that end comes, and then 300 ms without output, or 1 second after the end, ends it.
+- When the program ended, `EndingReader` takes what each output holds into memory.
+  It reads until the output is empty, for 4 MiB and 300 ms at most.
+  The daemon gets those bytes at its own speed, with no bound in time, and then the end of the output.
 
 A session without a terminal ends as before: each of its processes gets `SIGHUP`, and `SIGKILL` 2.5 seconds later.
 

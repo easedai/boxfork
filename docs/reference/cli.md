@@ -870,17 +870,23 @@ Bash itself ends its stopped jobs when you type `exit` two times.
 Nothing else in the sandbox gets a signal from the end of a session.
 
 After the client went away, the terminal is dead, as on Linux: a program that reads it reads its end.
+A line that you typed and did not send with `Enter` never reaches the program.
 Thus a shell that ignores `SIGHUP` ends too.
 So does a nested shell under `su`, or under a program that passes `SIGHUP` on to nobody.
-On Docker that takes 2 seconds at most.
-A program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux, until it ends or until the sandbox ends.
+On Docker that takes 2 seconds at most, and on Kubernetes 4 seconds.
+
+On Kubernetes, gVisor gives no end to a program that waits for a key, so such a program is ended with `SIGKILL`.
+That is a program that ignores `SIGHUP` and set its terminal to a mode that is not canonical, as readline and an editor do.
+Any other program that ignores `SIGHUP` and does not read its terminal runs on, as on Linux, until it ends or until the sandbox ends.
 
 `Ctrl-Z` stops a job of a shell, and the shell gives you `jobs`, `fg` and `bg`.
 A program that the session starts in place of a shell, as `boxfork shell <sandbox> -- python3`, does not stay stopped: no shell is there to continue it.
+A process that somebody stopped with `SIGSTOP` before stays stopped.
 
 A program that you start in the background of a shell thus runs on after `exit`, as on Linux.
 It uses processes and memory of the sandbox until it ends, or until the sandbox ends.
-The session ends with the shell all the same. A job that goes on writing to the terminal keeps it open for 1 second at most.
+The session ends with the shell all the same. All that the shell wrote reaches you, also over a slow connection.
+What a job writes to the terminal after the shell ended is cut, after 300 ms at most.
 End it with `kill %1`, or with `kill` and its process ID, before you exit.
 
 To keep a program after the terminal closes, start it in one of these ways:

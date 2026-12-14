@@ -162,7 +162,9 @@ These changes are planned for release 0.5.0.
 
   A nested shell under `su`, or under a program that passes `SIGHUP` on to nobody, now ends with the terminal too.
   So does a shell that ignores `SIGHUP`.
-  `Ctrl-Z` no longer stops for good a program that a session starts in place of a shell.
+  `Ctrl-Z` no longer stops for good a program that a session starts in place of a shell. A process that `SIGSTOP` stopped stays stopped.
+  A line that you typed and did not send never reaches the program when the client goes away.
+  On Kubernetes, a program that ignores `SIGHUP` and waits for a key gets `SIGKILL`: gVisor gives it no end of its input.
 
   On Docker the helper leads the terminal: `ps` in the sandbox shows `/.boxfork/guest term` as the parent of the shell.
   A sandbox that an earlier release made keeps the end of before.
@@ -237,7 +239,7 @@ These changes are planned for release 0.5.0.
 - `boxfork mcp` gives the 502, 503 or 504 of a proxy without the words `The boxfork daemon refused the call`.
 - In the process isolation mode, a shell on a terminal that exits ends its session.
   This holds also while a job in the background holds the terminal or writes to it.
-  Before, the client waited until the job ended.
+  Before, the client waited until the job ended. All that the shell wrote still reaches a client that reads slowly.
   A client that goes away no longer kills the shell before the shell can pass the hangup to its jobs.
 - The examples of the documentation run as printed on a daemon with its defaults, and close what they make.
   The examples of the TypeScript SDK use `finally` in place of `await using`, which Node 20 and Node 22 cannot parse.
