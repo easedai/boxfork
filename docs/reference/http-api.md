@@ -797,7 +797,7 @@ A sandbox that an earlier build started has a helper without that command, so th
 
 The daemon does not refuse a session for a fault of its program.
 A program that is not there, cannot be executed, or cannot start in `cwd` gets a session as each program does.
-The program writes `boxfork:` and one sentence about the cause on its error output, and the exit frame has 127 or 126.
+The helper writes `boxfork:` and one sentence about the cause on the error output of the program, and the exit frame has 127 or 126.
 [The status of a program that did not start](cli.md#the-status-of-a-program-that-did-not-start) gives each cause and each sentence.
 
 - On Docker, the command `start` of the helper writes the sentence.

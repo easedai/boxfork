@@ -147,7 +147,7 @@ Where each client gives the number and the sentence:
 | Client | The number | The sentence |
 |---|---|---|
 | `POST /v1/sandboxes/{id}/exec`, with a stream and without one | `exit_code`. The HTTP status is 200. | `error` |
-| `POST /v1/sandboxes/{id}/shell` | The exit frame. The session opens as for each program. | The program writes `boxfork:` and the sentence on its error output. |
+| `POST /v1/sandboxes/{id}/shell` | The exit frame. The session opens as for each program. | The helper writes `boxfork:` and the sentence on the error output of the program. |
 | `boxfork shell` and `boxfork run` | The exit status | `boxfork:` and the sentence, on the standard error output. With a terminal in the sandbox, the terminal joins the two outputs, so the line goes to the standard output. |
 | `boxfork exec` | The exit status | `boxfork: the command could not be started:` and the sentence |
 | `run` of the Python SDK and of the TypeScript SDK | None. The SDK raises `BoxforkError`. | `the command could not be started:` and the sentence |
@@ -894,7 +894,7 @@ The exit status of `boxfork shell`:
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request, for example with `not_started` because the sandbox did not start the helper of boxfork | 1 | `boxfork:` and the error |
-| The program did not start | 127 or 126, as a shell gives. See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). | The program writes `boxfork:` and the sentence of the helper, for example `boxfork: the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. Without a terminal in the sandbox, nothing goes to the standard output. |
+| The program did not start | 127 or 126, as a shell gives. See [The status of a program that did not start](#the-status-of-a-program-that-did-not-start). | The helper writes `boxfork:` and its sentence on the error output of the program, for example `boxfork: the program "./build.sh" is a script whose interpreter "/usr/bin/python3" is not in the sandbox`. Without a terminal in the sandbox, nothing goes to the standard output. |
 | A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
 | A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
 | The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |
