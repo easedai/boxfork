@@ -143,27 +143,37 @@ These changes of this release change what a script or a client gets. Each item g
 - `boxfork exec` of a command whose program did not start ends with the `exit_code` of the API, 127 or 126. Before: 1.
 - A program that is there and cannot be executed now gives a command the `exit_code` 126. A working directory that cannot be used gives 126 too.
   This applies to the answer of `POST /v1/sandboxes/{id}/exec` and to its stream. Before, it was 127 for each cause.
-  A program that is not there keeps 127. [The status of a program that did not start](docs/reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
-- A terminal session on Docker whose program cannot start writes `boxfork:` and one sentence on the error output of the program.
-  It ends with 127 or 126.
+  A program that is not there keeps 127, and so does a script whose interpreter is not there. [The status of a program that did not start](docs/reference/cli.md#the-status-of-a-program-that-did-not-start) gives each cause.
+- A terminal session on Docker whose program cannot start writes `boxfork:` and one sentence on its error output, and ends with 127 or 126.
   Before: the words of the runtime (`OCI runtime exec failed: ...`), most on the standard output, and the status of the runtime.
-  That status was 128 under gVisor for a program for another CPU. Under runc it was 255 for a program for another CPU or a script whose interpreter is not there.
+  The helper looks at the program first. Then the engine starts the program directly, as in 0.4.1, with the same process, terminal and signals.
+  A script whose interpreter is not there gives 127. Before, it gave the status of the runtime, which was 255 under runc.
+- A terminal session on Docker of a program for another CPU keeps the words and the status of the engine, as in 0.4.1. An emulator can run such a program.
+  That status is 128 under gVisor and 255 under runc. A command of such a program gets 126 and the sentence.
 - A terminal session of the process isolation mode whose program cannot start ends with 127 or 126 and the sentence. Before: 1, with the words `guest confine: ...` of the launcher.
 - `boxfork run` in the process isolation mode, for a program that is not on the `PATH` of the sandbox, exits with 127. Before: 1.
-- At the limit of processes of a sandbox, a command, a file call and a port bridge give 409 `not_started`.
-  The message names the limit and `--pids-limit`, and the words of the engine or of the sandbox follow in quotation marks.
+  Its message starts with the sentence `the program "claude" is not in the sandbox: no directory of the PATH of the sandbox holds it.`
+  A program that a path with a `/` names, for example `/opt/tool/bin/tool`, is no longer looked for first. The session says why it does not start.
+- At the limit of processes of a sandbox, a command with a stream, a file call and a port bridge give 409 `not_started`.
+  Before: 500 `internal` with `bad answer from the sandbox helper` for a file call, and `frame too large: 1128865906 bytes` in the `error` event of a command with a stream.
+  In the process isolation mode, a command said that its connection was lost, with a trace of 30 lines of the Go runtime.
   A command with a stream gets an `error` event with the code `not_started`, and the SDKs raise `APIError` with that code. The status of `boxfork exec` stays 1.
-  Sometimes the helper starts, and then the kernel does not start the program for want of a process.
-  The command then gets the `exit_code` 126, and its sentence names the limit.
+- The message of `not_started` names the limit of processes only when the engine says that the sandbox is at it. It then gives the count and the limit, and names `--pids-limit`.
+  On Docker the count comes from the statistics of the container. In the process isolation mode, it is the threads of the user of the sandbox.
+  Kubernetes gives no count, so its message never names the limit.
+
+  When the sandbox is not at its limit, the message starts with `the engine could not start a process in the sandbox, so nothing ran`.
+  Its end names a limit of the machine or of the container of the daemon. In each message, the words of the engine or of the sandbox follow in quotation marks.
+- At the limit of processes, a command without a stream still runs where the kept connection of the sandbox is open. That connection needs no new process.
+  Sometimes the kernel then does not start the program for want of a process. The command gets the `exit_code` 126, and its sentence names the limit.
+  A terminal session on Docker starts its program directly, as in 0.4.1, so it can start a program in the last free process.
 - A port bridge whose helper answers nothing, or answers a line that is not `OK` or `ERR`, gives 409 `not_started`. Before: 500.
   A file call whose first answer is not an answer of the helper gives 409 `not_started` too. Before: 500 `internal` with `bad answer from the sandbox helper`.
 - A terminal session on Docker in a working directory that its user cannot enter ends with 126 and the sentence that names the user.
   Before, the engine entered the directory as root, and the program started there.
   A working directory that is a file gives 126 as well. Before, gVisor started the program with that file as its working directory.
-
-  Before: 500 `internal` with `bad answer from the sandbox helper` for a file call, and `frame too large: 1128865906 bytes` in the `error` event of a command with a stream.
-  In the process isolation mode, a command said that its connection was lost, with a trace of 30 lines of the Go runtime.
-- Words of the sandbox in a message have a maximum of 200 characters, with `...` at the cut. Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
+- Words of the engine or of a helper that failed have a maximum of 200 characters in a message, with `...` at the cut. Such a message is an error, an event of a stream, an answer of the API or a text of a tool.
+  A sentence that the helper builds from a fixed text and paths keeps a maximum of 4096 characters, the length of a path. Examples are a refusal of a file and why a program cannot start.
   The words have no control character and no format character. Before: an error carried up to 16 KiB of the error output of the helper, as it came, with the control characters of a terminal.
 - `boxfork mcp --gpu` above `--max-gpus` exits with 2. Before: 1.
 - A request that still runs 5 seconds after the start of the stop of the daemon gets 503 `daemon_stopping`. Before: the connection closed with no answer.
@@ -250,13 +260,13 @@ These changes of this release change what a script or a client gets. Each item g
   Examples are `the program "make" is not in the sandbox`, with where to get it, and `the directory "/src" is not in the sandbox`.
   Before, a directory in `cwd` that was not there gave `fork/exec /bin/bash: no such file or directory`.
   A session on Docker gave the words of the runtime on the standard output.
-  The helper of the sandbox starts the program, so it names the true cause. Examples are a directory that is a file, a program without the permission to execute, and a script whose interpreter is not there.
+  The helper of the sandbox looks at the program, so it names the true cause. Examples are a directory that is a file, a program without the permission to execute, and a script whose interpreter is not there.
 
-  A session opens, writes the sentence after `boxfork:` on the error output of the program, and ends with the status of a shell.
-  The status is 127 for a program that is not there, and 126 for a program that cannot be executed.
+  A session opens, writes the sentence after `boxfork:` on its error output, and ends with the status of a shell.
+  The status is 127 for a program or an interpreter that is not there, and 126 for a program that cannot be executed.
   `boxfork run` ends with that status and keeps the sandbox, as for each program that fails. A command gives the status in `exit_code` and the sentence in `error`.
 
-  For this, the helper is version 10, with the new command `start`, through which a session on Docker starts its program.
+  For this, the helper is version 10. It looks after a failure where it starts the program, and on Docker it looks before the engine starts the program of a session.
   A sandbox that an earlier build started keeps its helper. Its session on Docker gives the words of the engine until a reset or a wake.
   [Decision 49](docs/decisions.md#49-the-helper-says-why-a-program-did-not-start-and-the-daemon-says-only-that-the-helper-did-not-start) gives the design.
 - Sometimes the sandbox cannot start the helper of boxfork, for example at its limit of processes.
