@@ -106,6 +106,56 @@ func TestARequestThatOutlastsTheStopIsToldThatTheDaemonStops(t *testing.T) {
 	}
 }
 
+// A tool call that still runs when the grace of a stop is over gets a
+// result that says that the daemon stopped, as each failed call is a result
+// for a model to read. The MCP server of any build, and the tool kit of an
+// SDK, give that text to the model.
+func TestAToolCallThatOutlastsTheStopSaysThatTheDaemonStopped(t *testing.T) {
+	c, hs := served(newServer(t, nil))
+	sb := c.create(nil)
+	mark := filepath.Join(t.TempDir(), "started")
+	type answer struct {
+		status int
+		body   []byte
+		err    error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		raw, _ := json.Marshal(map[string]any{"sandbox_id": sb.ID, "command": "touch " + mark + "; sleep 60"})
+		req, _ := http.NewRequest("POST", c.base+"/v1/tools/sandbox_exec", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			got <- answer{err: err}
+			return
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		got <- answer{res.StatusCode, body, err}
+	}()
+	for deadline := time.Now().Add(frameWait); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(mark); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command of the tool did not start")
+		}
+	}
+	grace, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	c.srv.Shutdown(grace, hs)
+
+	a := <-got
+	var res struct {
+		Text    string `json:"text"`
+		IsError bool   `json:"is_error"`
+		Code    string `json:"code"`
+	}
+	if a.err != nil || a.status != http.StatusOK || json.Unmarshal(a.body, &res) != nil || !res.IsError || res.Code != "daemon_stopping" || !strings.Contains(res.Text, "sandboxes keep running") {
+		t.Fatalf("the tool call got status %d with %s (%v), want a result of the code daemon_stopping that says that the sandboxes keep running", a.status, a.body, a.err)
+	}
+}
+
 // The stop waits for a request for its grace: a command that ends in it
 // gets its exit event, and not the error of a stop.
 func TestTheStopWaitsForACommandThatEndsInItsGrace(t *testing.T) {

@@ -29,6 +29,13 @@ var errStopped = errors.New("the daemon stopped before the request ended, and it
 const commandStopped = "the daemon stopped while the command ran, and it ended the command with all that it started; " +
 	"the sandbox keeps running. Run the command again once the daemon runs"
 
+// toolStopped is the result of a tool call that the stop ended. It is a
+// result and not an error answer, as each failed tool call is: a model
+// reads it.
+const toolStopped = "The boxfork daemon stopped before the call ended, and it ended the work of the call: " +
+	"a command was ended with all that it started. What the call did before that is not known. " +
+	"The sandboxes keep running: call the tool again once the daemon runs, if it is still needed."
+
 // lastWords bounds how long the stop waits for the requests that it ended
 // to send their answers.
 const lastWords = 2 * time.Second

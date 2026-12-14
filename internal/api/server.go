@@ -1226,6 +1226,12 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if res.IsError && stoppedBy(r) {
+		// The error is the end of the work that the stop made, and its text
+		// would only say that the context was cancelled. A call that the
+		// stop did not reach in time keeps its own result.
+		res = tools.Result{IsError: true, Code: "daemon_stopping", Text: toolStopped}
+	}
 	writeJSON(w, http.StatusOK, res)
 	return nil
 }
