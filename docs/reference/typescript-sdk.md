@@ -103,6 +103,9 @@ Rules:
 - If the connection of such a request closes before the answer, the SDK does not send the request again.
   The SDK cannot know if the daemon did the request. It throws `DaemonUnreachable`. The message says that the connection was lost and that the daemon can have done the request.
   Look at the state of the sandbox before you send the request again.
+- The SDK sends a `GET` request again in one case only, a restart of the daemon.
+  The daemon answered the program before, and now it refuses the connection or answers 503 `daemon_stopping`.
+  The SDK sends the request again for a maximum of 10 seconds. For a refused connection, `DaemonUnreachable` then says that the daemon was stopped or restarts, and that nothing was done.
   [Decision 31](../decisions.md#31-the-typescript-sdk-sends-a-request-that-changes-something-on-a-connection-of-its-own-under-bun) gives the reason and the cost.
 
 ## `Sandbox`

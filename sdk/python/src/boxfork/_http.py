@@ -8,14 +8,16 @@ import json
 import os
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
-from ._api import (MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
+from ._api import (ANSWERED, MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
                    is_local, lost_message, newer_field, older_daemon, parse_head, port_opened, port_path,
-                   ports_need_no_proxy, redirect_refused, sandbox_path, unreachable_message, upgrade_head)
+                   ports_need_no_proxy, redirect_refused, refused, repeatable, restart_pause, sandbox_path,
+                   unreachable_message, upgrade_head)
 from .errors import BoxforkError, DaemonUnreachable, from_response
 
 DEFAULT_URL = "http://127.0.0.1:7070"
@@ -161,25 +163,42 @@ class Connection:
             headers["Content-Type"] = "application/octet-stream"
             if length is not None:
                 headers["Content-Length"] = str(length)
-        req = urllib.request.Request(url, data=body, method=method, headers=headers)
-        try:
-            res = self._opener.open(req, timeout=self.request_timeout)
-        except urllib.error.HTTPError as e:
-            with e:  # an error answer is a response too, and is closed like one
-                raw = e.read(1 << 20)
-            if e.code in REDIRECTS:  # urllib before Python 3.11 does not give a 308 to _NoRedirect
-                raise redirect_refused(e.code, req.full_url, e.headers.get("Location", "")) from None
-            err = api_error(e.code, e.reason, raw)
-            field = newer_field(err)
-            if field:
-                err = from_response(err.status, err.code, older_daemon(err.message, field, self.info()))
-            raise err from None
-        except urllib.error.URLError as e:
-            # urllib gives the failures of the connection and of the send as this.
-            raise DaemonUnreachable(unreachable_message(self.url, e.reason)) from None
-        except OSError as e:
-            # The request went out, and the connection ended before the answer.
-            raise DaemonUnreachable(lost_message(self.url, method, e)) from None
+        # A restart of the daemon is refused connections, and 503
+        # daemon_stopping for a request that the stop of the old daemon
+        # ended. Only a request that changes nothing goes again, and it has
+        # no body. See _api.RESTART_WAIT.
+        again = repeatable(method) and self.url in ANSWERED
+        start, pause = time.monotonic(), 0.1
+        while True:
+            req = urllib.request.Request(url, data=body, method=method, headers=headers)
+            try:
+                res = self._opener.open(req, timeout=self.request_timeout)
+                break
+            except urllib.error.HTTPError as e:
+                ANSWERED.add(self.url)
+                with e:  # an error answer is a response too, and is closed like one
+                    raw = e.read(1 << 20)
+                if e.code in REDIRECTS:  # urllib before Python 3.11 does not give a 308 to _NoRedirect
+                    raise redirect_refused(e.code, req.full_url, e.headers.get("Location", "")) from None
+                err = api_error(e.code, e.reason, raw)
+                wait = restart_pause(start, pause) if again and err.code == "daemon_stopping" else None
+                if wait is None:
+                    field = newer_field(err)
+                    if field:
+                        err = from_response(err.status, err.code, older_daemon(err.message, field, self.info()))
+                    raise err from None
+            except urllib.error.URLError as e:
+                # urllib gives the failures of the connection and of the send as this.
+                wait = restart_pause(start, pause) if again and refused(e.reason) else None
+                if wait is None:
+                    tried = time.monotonic() - start if again and refused(e.reason) else 0
+                    raise DaemonUnreachable(unreachable_message(self.url, e.reason, tried)) from None
+            except OSError as e:
+                # The request went out, and the connection ended before the answer.
+                raise DaemonUnreachable(lost_message(self.url, method, e)) from None
+            time.sleep(wait)
+            pause = min(2 * pause, 1.0)
+        ANSWERED.add(self.url)
         try:
             content_length(self.url, res.headers.get("Content-Length"))
         except BoxforkError:

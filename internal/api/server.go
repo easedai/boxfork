@@ -125,6 +125,8 @@ type Server struct {
 	// StreamBeat is the longest time that the stream of a command goes
 	// without a line; zero is DefaultStreamBeat.
 	StreamBeat time.Duration
+
+	stop stop
 }
 
 // DefaultStreamBeat is how long the stream of a silent command goes without
@@ -283,6 +285,12 @@ var fsStatus = map[string]int{
 }
 
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
+	if stoppedBy(r) {
+		// Before the kind of the error: the stop of the daemon is what ended
+		// the request, whatever error that gave.
+		WriteError(w, http.StatusServiceUnavailable, "daemon_stopping", errStopped.Error())
+		return
+	}
 	var (
 		inv    *sandbox.InvalidError
 		limit  *sandbox.LimitError
@@ -1024,13 +1032,18 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) error {
 		}
 		ev, err := got.ev, got.err
 		if err != nil {
-			if ctx.Err() == nil {
+			switch {
+			case ctx.Err() == nil:
 				// The status line is already sent, so the failure is an event.
 				ev := event{Type: "error", Message: err.Error()}
 				if errors.Is(err, sandbox.ErrReset) {
 					ev.Code = "sandbox_reset"
 				}
 				send(ev)
+			case stoppedBy(r):
+				// The client is still there, and the stop of the daemon is
+				// what ended the command.
+				send(event{Type: "error", Code: "daemon_stopping", Message: commandStopped})
 			}
 			return nil
 		}
@@ -1195,7 +1208,9 @@ func (s *Server) rename(w http.ResponseWriter, r *http.Request) error {
 // GPUs and all, until they timed out, or for ever if they have no timeout.
 // They are removed, and unheard reports that the caller is gone.
 func (s *Server) unheard(r *http.Request, ids ...string) bool {
-	if r.Context().Err() == nil {
+	if r.Context().Err() == nil || stoppedBy(r) {
+		// A request that the stop of the daemon ended still has its
+		// caller, which gets the answer.
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Minute)
@@ -1235,6 +1250,12 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		return err
+	}
+	if res.IsError && stoppedBy(r) {
+		// The error is the end of the work that the stop made, and its text
+		// would only say that the context was cancelled. A call that the
+		// stop did not reach in time keeps its own result.
+		res = tools.Result{IsError: true, Code: "daemon_stopping", Text: toolStopped}
 	}
 	writeJSON(w, http.StatusOK, res)
 	return nil

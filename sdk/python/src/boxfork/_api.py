@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import codecs
 import contextlib
+import errno
 import json
 import os
 import re
@@ -147,7 +148,55 @@ def redirect_refused(status: int, url: str, location: str) -> APIError:
         "it was not followed, so that the API key goes nowhere else. Check the address."))
 
 
-def unreachable_message(url: str, reason: Any) -> str:
+#: How long, in seconds, a request that changes nothing is sent again while
+#: the daemon restarts, as for an upgrade. The daemon refuses connections
+#: from the start of its stop until the new daemon listens: a few seconds,
+#: and some 10 seconds when its stop waits for long requests. A request that
+#: changes something is never sent again.
+RESTART_WAIT = 10.0
+
+#: The addresses of the daemons that answered this process. Only a request
+#: to one of them waits in a restart: a refused connection from a daemon
+#: that never answered is a daemon that was not started, or a wrong address,
+#: and a program must learn that at once.
+ANSWERED: set = set()
+
+
+def repeatable(method: str) -> bool:
+    """Whether a request of the method changes nothing, so that it can be sent again."""
+    return method in ("GET", "HEAD")
+
+
+def refused(reason: Any) -> bool:
+    """Whether a connection failed because nothing listens at the address of
+    the daemon. Nothing of the request was sent then."""
+    if isinstance(reason, ConnectionRefusedError):
+        return True
+    # asyncio tries each address of a name such as localhost, and then
+    # raises one error that names the failure of each.
+    text = str(reason)
+    return (type(reason) is OSError and text.startswith("Multiple exceptions:")
+            and text.count("[Errno %d]" % errno.ECONNREFUSED) == text.count("[Errno "))
+
+
+def restart_pause(start: float, pause: float) -> Optional[float]:
+    """How long to wait before a request goes again in a restart of the
+    daemon that began to refuse at ``start``, or None once the restart took
+    :data:`RESTART_WAIT`."""
+    left = RESTART_WAIT - (time.monotonic() - start)
+    return min(pause, left) if left > 0 else None
+
+
+def unreachable_message(url: str, reason: Any, tried: float = 0) -> str:
+    """Why no daemon answered at ``url``. ``tried`` is how long, in seconds,
+    the request was sent again, as it is in a restart of the daemon."""
+    if refused(reason) and tried > 0:
+        return (f"the boxfork daemon at {url} could not be reached ({reason}), also after {round(tried)}s of tries: "
+                'it was stopped, or its restart takes longer; is "boxfork serve" running?')
+    if refused(reason):
+        return (f"the boxfork daemon at {url} could not be reached ({reason}): it was stopped, or it restarts, "
+                "as for an upgrade. Nothing was sent, so nothing was done: send the request again once the daemon "
+                'runs; is "boxfork serve" running?')
     return f'the boxfork daemon at {url} could not be reached ({reason}); is "boxfork serve" running?'
 
 

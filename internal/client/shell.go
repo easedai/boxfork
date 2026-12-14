@@ -102,7 +102,7 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, c.unreachable(err)
+		return nil, c.unreachable(err, 0)
 	}
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		defer res.Body.Close()
@@ -129,12 +129,12 @@ func (s *Shell) Next() (p []byte, stderr bool, err error) {
 		// The exit frame is the last frame of a session.
 		return nil, false, io.EOF
 	}
+	if s.cutWhy != "" {
+		return nil, false, cutShort{s.cutWhy}
+	}
 	for {
 		typ, payload, err := api.ReadShellFrame(s.br)
 		if err != nil {
-			if s.cutWhy != "" {
-				return nil, false, cutShort{s.cutWhy}
-			}
 			if api.TimedOut(err) {
 				return nil, false, cutShort{timedOut}
 			}
@@ -142,8 +142,12 @@ func (s *Shell) Next() (p []byte, stderr bool, err error) {
 		}
 		switch typ {
 		case api.ShellCut:
-			// The last frame: the end of the stream follows it.
+			// The last frame that this build reads. The daemon says the
+			// same once more after it, in an error frame for a client of
+			// 0.4.1 or earlier, which does not know this frame: read on,
+			// and the person would see the reason two times.
 			s.cutWhy = string(payload)
+			return nil, false, cutShort{s.cutWhy}
 		case api.ShellData:
 			return payload, false, nil
 		case api.ShellErr:

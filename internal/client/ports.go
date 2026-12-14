@@ -54,7 +54,7 @@ func (c *Client) Bridge(ctx context.Context, id string, port int) (*Bridge, erro
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, c.unreachable(err)
+		return nil, c.unreachable(err, 0)
 	}
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		defer res.Body.Close()
