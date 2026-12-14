@@ -312,7 +312,7 @@ func TestAHangUpHoldsTheForegroundAndTheShellsThatWaitForIt(t *testing.T) {
 		{pid: 81, ppid: 70, pgrp: 81, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 410},
 		{pid: 90, ppid: 50, pgrp: 90, sid: 50, tty: 34816, tpgid: 80, state: 'S', start: 500},
 	}
-	held := heldAt(procs, t50, foreground(procs, t50))
+	held := heldAt(procs, t50, 50, foreground(procs, t50))
 	var pids []int
 	for _, h := range held {
 		pids = append(pids, h.pid)
@@ -328,8 +328,35 @@ func TestAHangUpHoldsTheForegroundAndTheShellsThatWaitForIt(t *testing.T) {
 		{pid: 70, ppid: 1, pgrp: 70, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 300},
 		{pid: 81, ppid: 70, pgrp: 81, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 410},
 	}
-	if left := stillHeld(later, t50, held); !slices.Equal(left, []int{70}) {
+	if left := stillHeld(later, t50, held); len(left) != 1 || left[0].pid != 70 {
 		t.Fatalf("still held %v, want the nested shell, 70", left)
+	}
+}
+
+// After the bound, a job of the foreground that a script without job
+// control started, and that ignores SIGHUP, as under nohup, is spared: here
+// sh, 50, the leader, with its job 51 in its own group. The leader, a
+// process that waits for the foreground, and a job that does not ignore
+// SIGHUP get SIGKILL. The helper ended such a nohup job.
+func TestAJobOfTheForegroundUnderNohupIsSparedAfterTheBound(t *testing.T) {
+	t50 := terminal{sid: 50, tty: 34816, self: 9}
+	procs := []proc{
+		{pid: 50, ppid: 1, pgrp: 50, sid: 50, tty: 34816, tpgid: 50, state: 'S', start: 100},
+		{pid: 51, ppid: 50, pgrp: 50, sid: 50, tty: 34816, tpgid: 50, state: 'S', start: 110},
+	}
+	held := heldAt(procs, t50, 50, foreground(procs, t50))
+	ignores := sigState{state: 'S', ignored: 1 << (uint(syscall.SIGHUP) - 1)}
+	for _, h := range held {
+		want := h.pid != 51
+		if got := killAfterBound(h, ignores); got != want {
+			t.Errorf("process %d, which ignores SIGHUP: kill %v, want %v", h.pid, got, want)
+		}
+		if got := killAfterBound(h, sigState{state: 'S'}); !got {
+			t.Errorf("process %d, which does not ignore SIGHUP: spared", h.pid)
+		}
+	}
+	if len(held) != 2 {
+		t.Fatalf("the hangup held %v, want the leader and its job", held)
 	}
 }
 

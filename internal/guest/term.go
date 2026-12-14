@@ -245,7 +245,7 @@ func (l *termLeader) hangUp(leader *os.Process) {
 	if procs, err := procTable(t.dir); err == nil {
 		fg = foreground(procs, t)
 		l.mu.Lock()
-		l.held = heldAt(procs, t, append([]int{leader.Pid}, fg...))
+		l.held = heldAt(procs, t, leader.Pid, fg)
 		l.mu.Unlock()
 	}
 	// Through the process, which knows when it was collected: its number is
@@ -261,45 +261,65 @@ func (l *termLeader) hangUp(leader *os.Process) {
 }
 
 // heldProc is a process that a hangup found, with its start time: a later
-// process with its number is not it.
+// process with its number is not it. spare is a process of the group in
+// the foreground that is not the leader and not a parent of another one of
+// the foreground: a job that a script without job control started.
 type heldProc struct {
 	pid   int
 	start uint64
+	spare bool
 }
 
-// heldAt gives the processes of the group in the foreground at a hangup,
-// fg, and each process of the session that is a parent of one of them, up
-// to the leader: a nested shell, su, or a program that runs a shell, which
-// wait for the foreground. On Linux each of them reads the end of the
-// terminal once its child ended. A job in the background of a nested shell
-// is not one of them.
-func heldAt(procs []proc, t terminal, fg []int) []heldProc {
+// heldAt gives the leader of the terminal, the processes of the group in
+// the foreground at a hangup, fg, and each process of the session that is a
+// parent of one of them: a nested shell, su, or a program that runs a
+// shell, which wait for the foreground. On Linux each of them reads the end
+// of the terminal once its child ended. A job in the background of a
+// nested shell is not one of them.
+func heldAt(procs []proc, t terminal, leader int, fg []int) []heldProc {
 	byPID := make(map[int]proc, len(procs))
 	for _, p := range procs {
 		byPID[p.pid] = p
 	}
+	inFG := map[int]bool{}
+	for _, pid := range fg {
+		inFG[pid] = true
+	}
+	parent := map[int]bool{}
 	seen := map[int]bool{}
 	var held []heldProc
-	for _, pid := range fg {
-		for p, ok := byPID[pid]; ok && !seen[p.pid] && p.sid == t.sid && p.alive() && p.pid != t.self; p, ok = byPID[p.ppid] {
-			seen[p.pid] = true
-			held = append(held, heldProc{p.pid, p.start})
+	for _, start := range append([]int{leader}, fg...) {
+		for pid, first := start, true; ; pid, first = byPID[pid].ppid, false {
+			p, ok := byPID[pid]
+			if !ok || p.sid != t.sid || !p.alive() || p.pid == t.self {
+				break
+			}
+			if !first {
+				parent[p.pid] = true
+			}
+			if !seen[p.pid] {
+				seen[p.pid] = true
+				held = append(held, heldProc{pid: p.pid, start: p.start})
+			}
 		}
+	}
+	for i := range held {
+		held[i].spare = inFG[held[i].pid] && held[i].pid != leader && !parent[held[i].pid]
 	}
 	return held
 }
 
 // stillHeld gives the processes of held that are alive now, in the session
 // and with the same start time.
-func stillHeld(procs []proc, t terminal, held []heldProc) []int {
+func stillHeld(procs []proc, t terminal, held []heldProc) []heldProc {
 	byPID := make(map[int]proc, len(procs))
 	for _, p := range procs {
 		byPID[p.pid] = p
 	}
-	var left []int
+	var left []heldProc
 	for _, h := range held {
 		if p, ok := byPID[h.pid]; ok && p.alive() && p.sid == t.sid && p.start == h.start {
-			left = append(left, h.pid)
+			left = append(left, h)
 		}
 	}
 	return left
@@ -307,7 +327,7 @@ func stillHeld(procs []proc, t terminal, held []heldProc) []int {
 
 // heldLeft gives the processes that the hangup found and that are still
 // there.
-func (l *termLeader) heldLeft() []int {
+func (l *termLeader) heldLeft() []heldProc {
 	t, _ := l.terminal()
 	l.mu.Lock()
 	held := l.held
@@ -319,11 +339,25 @@ func (l *termLeader) heldLeft() []int {
 	return stillHeld(procs, t, held)
 }
 
-// endHeld ends with SIGKILL the processes that the hangup found and that
-// are still there.
+// killAfterBound says whether a process that the hangup found and that is
+// still there after the bound gets SIGKILL. A job of the foreground that a
+// script without job control started, and that ignores SIGHUP, as under
+// nohup, is spared: the person kept it on purpose, and Linux lets it run.
+// The leader and the processes that wait for the foreground get it.
+func killAfterBound(h heldProc, st sigState) bool {
+	return !h.spare || st.ignored&(1<<(uint(syscall.SIGHUP)-1)) == 0
+}
+
+// endHeld ends with SIGKILL the processes that the hangup found, that are
+// still there, and that killAfterBound does not spare.
 func (l *termLeader) endHeld() {
-	for _, pid := range l.heldLeft() {
-		syscall.Kill(pid, syscall.SIGKILL)
+	t, _ := l.terminal()
+	for _, h := range l.heldLeft() {
+		st, err := readSigState(t.dir, h.pid)
+		if err == nil && !killAfterBound(h, st) {
+			continue
+		}
+		syscall.Kill(h.pid, syscall.SIGKILL)
 	}
 }
 

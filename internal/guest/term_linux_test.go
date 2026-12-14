@@ -295,16 +295,17 @@ func TestARawReaderIsEndedWithNoByteWhenTheEngineGoesAway(t *testing.T) {
 	}
 }
 
-// On Kubernetes a program of the foreground that ignores SIGHUP is ended
-// after the bound of the hangup, also when the program of the session died
-// at the hangup: here sh dies, and its sleep, which ignores SIGHUP, holds
-// the foreground. The helper waits for that end before it ends. The helper
-// ended when its program ended, and the sleep ran on.
-func TestTheForegroundThatIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
+// On Kubernetes a process that waits for the foreground and ignores SIGHUP,
+// as a nested shell does, is ended after the bound of the hangup, also when
+// the program of the session died at the hangup: here sh dies, and the
+// inner sh, which ignores SIGHUP, waits for its sleep. The helper waits for
+// that end before it ends. The helper ended when its program ended, and the
+// inner sh ran on.
+func TestAParentThatWaitsAndIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
 	dir := t.TempDir()
 	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `sh -c 'trap "" HUP; echo $$ >` + pidFile + `; exec sleep 30'; echo after >` + log},
+		Argv: []string{"sh", "-c", `sh -c 'trap "" HUP; echo $$ >` + pidFile + `; sleep 30; true'; echo after >` + log},
 		Env:  map[string]string{SessionMark: TermMark + "fgchain"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
@@ -317,7 +318,7 @@ func TestTheForegroundThatIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
 		t.Fatalf("the helper ended %v after the hangup, before the bound of %v", took, leaderWait)
 	}
 	if st := stateOf(pid); st != 0 && st != 'Z' {
-		t.Fatalf("the sleep of the foreground is in state %q after the helper ended, want it ended", st)
+		t.Fatalf("the inner sh, which waits for the foreground, is in state %q after the helper ended, want it ended", st)
 	}
 }
 
@@ -339,6 +340,27 @@ func TestAJobUnderNohupLivesTheEndOfItsSession(t *testing.T) {
 	time.Sleep(time.Second)
 	if st := stateOf(pid); st == 0 || st == 'Z' {
 		t.Fatalf("the job under nohup ended with its session")
+	}
+}
+
+// A job under nohup that a script without job control started is in the
+// group of the script, in the foreground. It lives the end of its session,
+// as on main and as on Linux: the kill after the bound spares it. The
+// helper ended it with the script.
+func TestAJobUnderNohupOfAScriptLivesTheEndOfItsSession(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `nohup sleep 30 >/dev/null 2>&1 & echo $! >` + pidFile + `; sleep 600`},
+		Env:  map[string]string{SessionMark: TermMark + "scriptnohup"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	pid := pidIn(t, pidFile)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	time.Sleep(time.Second)
+	if st := stateOf(pid); st == 0 || st == 'Z' {
+		t.Fatalf("the job under nohup of the script ended with its session")
 	}
 }
 
