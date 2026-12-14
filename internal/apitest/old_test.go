@@ -102,7 +102,7 @@ func TestLike041KnowsNoIsolation(t *testing.T) {
 	if status, body := do("GET", "/v1/tools", ""); status != 200 || strings.Contains(body, `"isolation"`) {
 		t.Errorf("the list of tools offers the level: %d %s", status, body)
 	}
-	if status, body := do("GET", "/v1/info", ""); status != 200 || strings.Contains(body, "allow_trusted") {
+	if status, body := do("GET", "/v1/info", ""); status != 200 || strings.Contains(body, "allow_trusted") || !strings.Contains(body, `"version":"0.4.1"`) {
 		t.Errorf("the info: %d %s", status, body)
 	}
 	if list := d.Manager.List(); len(list) != 1 || list[0].ID != sb.ID {

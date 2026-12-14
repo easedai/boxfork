@@ -26,9 +26,11 @@ import (
 //     answer for a body whose other fields 0.4.1 knew.
 //   - The tool list says of no tool that it takes metadata, and offers no
 //     isolation; the info has no allow_trusted.
+//   - The info gives the version 0.4.1, as a daemon of that release does.
+//     The test server of the tag gave its own version, "test".
 //
-// The answers are the ones that the test server of the tag v0.4.1 gave,
-// byte for byte. Every other route, and every other answer, is h's.
+// The other answers are the ones that the test server of the tag v0.4.1
+// gave, byte for byte. Every other route, and every other answer, is h's.
 func Like041(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -61,6 +63,7 @@ func Like041(h http.Handler) http.Handler {
 				return
 			}
 			delete(info, "allow_trusted")
+			info["version"] = json.RawMessage(`"0.4.1"`)
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(info)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/tools/"):
