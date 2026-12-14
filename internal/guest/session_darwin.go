@@ -46,3 +46,7 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// fionread asks how many bytes wait for the reader of a descriptor, the
+// request FIONREAD of macOS.
+const fionread = 0x4004667f

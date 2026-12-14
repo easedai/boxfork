@@ -32,3 +32,6 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// fionread asks how many bytes wait for the reader of a descriptor.
+const fionread = syscall.TIOCINQ

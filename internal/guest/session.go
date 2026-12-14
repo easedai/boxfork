@@ -82,6 +82,14 @@ const (
 	sessionEndWait = 5 * time.Second
 )
 
+// endOfInput is what the helper types at a dead terminal: the line kill
+// character, Ctrl-U, and the end-of-file character, Ctrl-D, as a terminal
+// has them unless a program changed them. The first drops a line that the
+// person did not finish, as Linux drops it at a hangup, so nothing runs that
+// the person did not send. The second ends the read of a terminal and of
+// readline on an empty line.
+var endOfInput = []byte{0x15, 0x04}
+
 // sessionSpecEnv carries the spec into the second image of the helper: see
 // runSession.
 const sessionSpecEnv = "BOXFORK_SESSION_SPEC"
@@ -267,11 +275,13 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 	for i, o := range prog.outs {
 		pumps[i] = newPump(o.r, l.out(o.typ))
 	}
-	err = cmd.Wait()
 	if prog.term != nil {
-		// The program led the session of its terminal, and the groups of
-		// that terminal get what they get when a leader ends.
-		leaderGone("/proc", prog.pid, os.Getpid())
+		// The program leads the session of its terminal: the groups of that
+		// terminal get what they get when a leader ends, and a stop signal
+		// of the terminal does not stop it.
+		err = waitProgram(cmd, func() { prog.lead.continueGroup(prog.pid) }, prog.lead.leaderGone)
+	} else {
+		err = cmd.Wait()
 	}
 	close(prog.ended)
 	for _, p := range pumps {
@@ -401,21 +411,37 @@ func (l *sessionLink) guard(prog *sessionProg) {
 }
 
 // endAll ends the session and then the helper: nobody can read what its
-// processes write. A program on a terminal gets what a terminal whose far
-// end went away gives it, SIGHUP and then SIGCONT, and the helper waits for
-// it to end, as the rules of a terminal want the end of its leader. Each
-// process of a session without a terminal gets SIGHUP and then SIGKILL:
-// the program and what carries the mark.
+// processes write. A terminal hangs up as on Linux (termLeader.hangUp): its
+// program and its foreground get SIGHUP and then SIGCONT. The helper waits
+// for the program for leaderWait at most, as the rules of a terminal want
+// the end of its leader, and then ends, which closes its end of the
+// terminal: a program that reads the terminal reads its end. Each process
+// of a session without a terminal gets SIGHUP and then SIGKILL: the program
+// and what carries the mark.
 func (l *sessionLink) endAll(prog *sessionProg) {
 	if prog != nil && prog.term != nil {
-		syscall.Kill(prog.pid, syscall.SIGHUP)
-		syscall.Kill(prog.pid, syscall.SIGCONT)
+		prog.lead.hangUp(prog.proc)
 		select {
 		case <-prog.ended:
-		case <-time.After(sessionEndWait * 3 / 4):
-			// A program that keeps running after a hangup keeps running, as
-			// on Linux. The timeout of the sandbox ends it.
+		case <-time.After(leaderWait):
 		}
+		// The terminal is dead from here, as on Linux. Linux ends a read of
+		// a terminal whose far end closed, and the terminal of gVisor does
+		// not: so a program that still reads it, such as a nested shell whose
+		// job the hangup ended, or one that ignores SIGHUP, gets endOfInput
+		// first. Not before the program ended or the bound passed: a shell
+		// that read it before its SIGHUP would end without passing SIGHUP to
+		// its jobs.
+		prog.in.Write(endOfInput)
+		// A program of its own that still runs gets a moment to read it before
+		// the end of the helper closes the terminal: Linux drops what a
+		// terminal holds when its far end closes.
+		select {
+		case <-prog.ended:
+		case <-time.After(drainGrace):
+		}
+		// A program that ignores SIGHUP and does not read its terminal keeps
+		// running, as on Linux. The timeout of the sandbox ends it.
 		os.Exit(128 + int(syscall.SIGHUP))
 	}
 	signalSession(prog, l.mark, syscall.SIGHUP)
@@ -468,8 +494,11 @@ type sessionProg struct {
 	// without one.
 	term *os.File
 	// pid is the program's, which leads its process group, and on a
-	// terminal its session.
-	pid int
+	// terminal its session. proc signals it only while it was not
+	// collected; lead keeps the rules of its terminal.
+	pid  int
+	proc *os.Process
+	lead *termLeader
 	// ended is closed once the program ended and, on a terminal, the
 	// groups of the terminal got what the end of a leader gives them.
 	ended chan struct{}
@@ -498,7 +527,11 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 			return nil, err
 		}
 		// A terminal joins the two outputs.
-		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: cmd.Process.Pid, ended: make(chan struct{})}, nil
+		pid := cmd.Process.Pid
+		// The program has its terminal once it started: the child of the
+		// fork takes it before it runs the program.
+		lead := &termLeader{t: terminal{dir: "/proc", sid: pid, tty: ttyOf("/proc", pid), self: os.Getpid()}}
+		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {
@@ -537,7 +570,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 	inR.Close()
 	outW.Close()
 	errW.Close()
-	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}, pid: cmd.Process.Pid, ended: make(chan struct{})}, nil
+	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}, pid: cmd.Process.Pid, proc: cmd.Process, ended: make(chan struct{})}, nil
 }
 
 // write gives the program input. A program that ended takes none, and
@@ -572,8 +605,9 @@ type pump struct {
 	done chan struct{}
 	// idleSince is when the pump last began to wait in a read, in
 	// nanoseconds of the clock; 0 while it moves bytes. A read waits only
-	// on an empty pipe.
+	// on an empty pipe. got counts the bytes it read.
 	idleSince atomic.Int64
+	got       atomic.Int64
 }
 
 func newPump(r *os.File, w io.Writer) *pump {
@@ -585,6 +619,7 @@ func newPump(r *os.File, w io.Writer) *pump {
 			p.idleSince.Store(time.Now().UnixNano())
 			n, err := r.Read(buf)
 			p.idleSince.Store(0)
+			p.got.Add(int64(n))
 			if n > 0 {
 				if _, werr := w.Write(buf[:n]); werr != nil {
 					return
@@ -605,7 +640,13 @@ func newPump(r *os.File, w io.Writer) *pump {
 // the program, not for that job. An output that still holds bytes for a
 // reader that is slow is not idle: what the program wrote all reaches the
 // reader.
+//
+// The caller calls it when the program ended. What the output held then is
+// read in any case; after that, drainBound from the call ends the wait also
+// for a job that writes all the time.
 func (p *pump) finish() {
+	start := time.Now()
+	owed := p.got.Load() + int64(queued(p.r))
 	tick := time.NewTicker(drainGrace / 6)
 	defer tick.Stop()
 	for {
@@ -614,7 +655,11 @@ func (p *pump) finish() {
 			return
 		case <-tick.C:
 		}
-		if since := p.idleSince.Load(); since != 0 && time.Since(time.Unix(0, since)) >= drainGrace {
+		if p.got.Load() < owed {
+			continue
+		}
+		since := p.idleSince.Load()
+		if (since != 0 && time.Since(time.Unix(0, since)) >= drainGrace) || time.Since(start) >= drainBound {
 			p.r.Close()
 			<-p.done
 			return

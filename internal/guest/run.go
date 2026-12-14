@@ -21,6 +21,10 @@ import (
 // keep the run open for as long as that child lives.
 const drainGrace = 300 * time.Millisecond
 
+// drainBound is how long the output of a session stays open after its
+// program ended, at most, beyond what the output held at that end.
+const drainBound = time.Second
+
 var signals = map[string]syscall.Signal{
 	"HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "QUIT": syscall.SIGQUIT,
 	"KILL": syscall.SIGKILL, "TERM": syscall.SIGTERM,

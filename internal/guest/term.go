@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -19,13 +21,18 @@ import (
 // is a person (decision 45):
 //
 //   - The far end goes away: the window closes, the connection breaks. The
-//     leader of the session on the terminal gets SIGHUP and then SIGCONT.
-//     A shell then sends SIGHUP to each job that it did not disown, and
-//     ends.
+//     leader of the session on the terminal gets SIGHUP and then SIGCONT,
+//     and the group in the foreground at that moment gets SIGHUP. The
+//     terminal is dead from then on: a program that reads it reads its end.
+//     A shell sends SIGHUP to each job that it did not disown, and ends.
 //   - The leader of the session ends, for any reason. The process group in
 //     the foreground of the terminal gets SIGHUP, and a process group of
 //     the session that has a stopped process and no parent in the session
 //     outside the group gets SIGHUP and then SIGCONT.
+//   - A stop signal of the terminal (SIGTSTP, SIGTTIN, SIGTTOU) does not
+//     stop a group that has no parent in the session outside the group: a
+//     program that leads the session stops only where a shell can continue
+//     it.
 //
 // Nothing else gets a signal: a job in the background of a shell that
 // exits, a job that the shell disowned, a program under nohup, and a
@@ -39,9 +46,23 @@ import (
 // So the helper keeps them: `guest term` leads the session of the
 // terminal of an exec on Docker, and `guest session` keeps them for the
 // terminal that it gives its program on Kubernetes.
+//
+// The helper signals processes and not numbers. A process group gets a
+// signal through the processes in it that the helper reads at that moment,
+// each one alive, in the session and with the terminal as its controlling
+// terminal: the number of a group whose processes ended can belong to a
+// new process.
 
 // TermUsage is the usage line of the term command.
 const TermUsage = "usage: guest term -- <command> [argument...]"
+
+// leaderWait bounds the life of a leader of the helper after a hangup. It
+// waits that long for its program, so that the groups of the terminal get
+// what the end of a leader gives them, and then ends. On Docker the end of
+// the leader ends the exec, and Docker then closes the far end of the
+// terminal: a program that ignores SIGHUP and reads the terminal then reads
+// its end, as on Linux.
+const leaderWait = 2 * time.Second
 
 // leaderPath is the helper as a terminal leader runs: the hangup knows a
 // leader by its command line. Tests set the test binary.
@@ -70,9 +91,11 @@ func isTermLeader(cmdline []byte) bool {
 // leader of the session and keeps the rules of the terminal for it:
 //
 //   - On SIGHUP, which the hangup of the daemon sends when the client of the
-//     session went away, the command gets SIGHUP and then SIGCONT.
+//     session went away, it hangs the terminal up (termLeader.hangUp). It then
+//     waits for the command for leaderWait at most, and ends.
 //   - When the command ends, the groups of the terminal get what they get
 //     when the leader of a session ends.
+//   - A stop of the command by a stop signal of the terminal is continued.
 //
 // It ends with the status of the command: 128 and the number of the signal
 // for a command that a signal ended, as a shell gives it.
@@ -87,6 +110,8 @@ func runTerm(args []string, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "guest term: %s: %v\n", argv[0], err)
 		return code
 	}
+	self := os.Getpid()
+	l := &termLeader{t: terminal{dir: "/proc", sid: self, self: self}}
 	cmd := exec.Command(path, argv[1:]...)
 	cmd.Args[0] = argv[0]
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -101,23 +126,21 @@ func runTerm(args []string, errOut io.Writer) int {
 	}
 	done := make(chan struct{})
 	go func() {
-		for {
+		select {
+		case <-hup:
+			l.hangUp(cmd.Process)
 			select {
-			case <-hup:
-				// The far end of the terminal went away: the leader of the
-				// session gets SIGHUP and then SIGCONT, as from the kernel.
-				cmd.Process.Signal(syscall.SIGHUP)
-				cmd.Process.Signal(syscall.SIGCONT)
 			case <-done:
-				return
+			case <-time.After(leaderWait):
+				takeForeground()
+				os.Exit(128 + int(syscall.SIGHUP))
 			}
+		case <-done:
 		}
 	}()
-	err = cmd.Wait()
+	err = waitProgram(cmd, func() { l.continueGroup(cmd.Process.Pid) }, l.leaderGone)
 	close(done)
 	code = exitCode(cmd.ProcessState, err)
-	self := os.Getpid()
-	leaderGone("/proc", self, self)
 	takeForeground()
 	return code
 }
@@ -160,27 +183,124 @@ func takeForeground() {
 	syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCSPGRP), uintptr(unsafe.Pointer(&pgrp)))
 }
 
-// leaderGone sends what the groups of a terminal get when the leader of its
-// session ends: SIGHUP to the group in the foreground, and SIGHUP and then
-// SIGCONT to each orphaned group with a stopped process. sid is the
-// session, which is the process ID of its leader; self is the caller,
-// whose own group is left alone.
+// terminal is what a leader of the helper knows of the terminal that it
+// keeps the rules for: the session on it, which is the process ID of its
+// leader; the terminal itself, as tty_nr of /proc/<pid>/stat gives it; and
+// the caller, which gets nothing.
+type terminal struct {
+	dir            string
+	sid, tty, self int
+}
+
+// ttyOf is the controlling terminal of a process, 0 for none or for a
+// process that is gone.
+func ttyOf(dir string, pid int) int {
+	raw, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	p, _ := parseStat(pid, raw)
+	return p.tty
+}
+
+// termLeader is a leader of the helper: the terminal that it keeps the
+// rules for, and whether the far end of that terminal went away. Its hangup
+// and the end of its program come from two goroutines.
+type termLeader struct {
+	mu     sync.Mutex
+	t      terminal
+	hungUp bool
+}
+
+// terminal gives the terminal, read where it is not known yet. A leader
+// that leads the session itself reads its own: the engine can give it the
+// terminal after the leader started, as gVisor does.
+func (l *termLeader) terminal() (terminal, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.t.tty == 0 && l.t.sid == l.t.self {
+		l.t.tty = ttyOf(l.t.dir, l.t.self)
+	}
+	return l.t, l.hungUp
+}
+
+// hangUp is what the kernel does when the far end of the terminal goes
+// away: the leader of the session gets SIGHUP and then SIGCONT, and so does
+// the group in the foreground at that moment. A nested shell in the
+// foreground then ends its job in the foreground, and a parent of it that
+// passes SIGHUP on to nobody does not keep it running.
+func (l *termLeader) hangUp(leader *os.Process) {
+	t, _ := l.terminal()
+	l.mu.Lock()
+	l.hungUp = true
+	l.mu.Unlock()
+	// The foreground first: a shell that gets SIGHUP gives the terminal back
+	// to its own group before it ends, and the job that had it would be
+	// missed.
+	var fg []int
+	if procs, err := procTable(t.dir); err == nil {
+		fg = foreground(procs, t)
+	}
+	// Through the process, which knows when it was collected: its number is
+	// then nobody's to signal.
+	leader.Signal(syscall.SIGHUP)
+	leader.Signal(syscall.SIGCONT)
+	for _, pid := range fg {
+		if pid != leader.Pid {
+			syscall.Kill(pid, syscall.SIGHUP)
+			syscall.Kill(pid, syscall.SIGCONT)
+		}
+	}
+}
+
+// leaderGone sends what the groups of the terminal get when the leader of
+// its session ends: SIGHUP to the group in the foreground, and SIGHUP and
+// then SIGCONT to each orphaned group with a stopped process.
+//
+// After a hangup the foreground got its signal at the hangup, as Linux
+// gives it to the group that had the foreground then: a shell that took the
+// terminal back since, such as a nested shell whose job ended, gets none,
+// and its own jobs carry on.
 //
 // Where the kernel did this itself, as Linux does for a leader of its own,
-// the groups are no longer on the terminal or no longer stopped when the
-// caller reads the process table, and nothing is sent twice.
-func leaderGone(dir string, sid, self int) {
-	procs, err := procTable(dir)
+// the processes no longer have the terminal or are no longer stopped when
+// the caller reads the process table, and nothing is sent twice.
+func (l *termLeader) leaderGone() {
+	t, hungUp := l.terminal()
+	procs, err := procTable(t.dir)
 	if err != nil {
 		return
 	}
-	hup, hupCont := afterLeader(procs, sid, self)
-	for _, g := range hup {
-		syscall.Kill(-g, syscall.SIGHUP)
+	hup, hupCont := afterLeader(procs, t, hungUp)
+	for _, pid := range hup {
+		syscall.Kill(pid, syscall.SIGHUP)
 	}
-	for _, g := range hupCont {
-		syscall.Kill(-g, syscall.SIGHUP)
-		syscall.Kill(-g, syscall.SIGCONT)
+	for _, pid := range hupCont {
+		syscall.Kill(pid, syscall.SIGHUP)
+		syscall.Kill(pid, syscall.SIGCONT)
+	}
+}
+
+// continueGroup continues the processes of the group of pid that a stop
+// signal of the terminal stopped. The program of a session leads a group
+// with no parent in the session outside it on Linux, and Linux drops such a
+// stop for it: no shell is there to continue the program.
+func (l *termLeader) continueGroup(pid int) {
+	t, _ := l.terminal()
+	procs, err := procTable(t.dir)
+	if err != nil {
+		return
+	}
+	pgrp := -1
+	for _, p := range procs {
+		if p.pid == pid {
+			pgrp = p.pgrp
+		}
+	}
+	for _, p := range onTerminal(procs, t) {
+		if p.pgrp == pgrp {
+			syscall.Kill(p.pid, syscall.SIGCONT)
+		}
 	}
 }
 
@@ -190,6 +310,11 @@ type proc struct {
 	pid, ppid, pgrp, sid, tty, tpgid int
 	state                            byte
 }
+
+// alive says whether the process runs or is stopped: an ended process
+// that waits to be collected is not, and its number is the only thing
+// left of it.
+func (p proc) alive() bool { return p.state != 'Z' && p.state != 'X' }
 
 // procTable reads each process under dir.
 func procTable(dir string) ([]proc, error) {
@@ -238,50 +363,78 @@ func parseStat(pid int, raw []byte) (proc, bool) {
 	return proc{pid: pid, state: f[0][0], ppid: n[0], pgrp: n[1], sid: n[2], tty: n[3], tpgid: n[4]}, true
 }
 
-// afterLeader decides which groups of session sid get a signal now that
-// its leader is gone: hup gets SIGHUP, and hupCont SIGHUP and then
-// SIGCONT. The group of self gets nothing.
-func afterLeader(procs []proc, sid, self int) (hup, hupCont []int) {
-	byPID := make(map[int]proc, len(procs))
-	own := -1
+// onTerminal gives the processes of the session of t that are alive and
+// have its terminal as their controlling terminal, except the caller: the
+// leader of the helper on Docker is on its terminal too.
+func onTerminal(procs []proc, t terminal) []proc {
+	var on []proc
 	for _, p := range procs {
-		byPID[p.pid] = p
-		if p.pid == self {
-			own = p.pgrp
+		if t.tty != 0 && p.sid == t.sid && p.tty == t.tty && p.alive() && p.pid != t.self {
+			on = append(on, p)
 		}
 	}
-	// The foreground: a process of the session that still has the terminal
-	// says which group has it.
+	return on
+}
+
+// foreground gives the processes of the group in the foreground of the
+// terminal, as a process of the session on it says. The caller is not one
+// of them, and the group of the caller holds nobody else.
+func foreground(procs []proc, t terminal) []int {
+	if t.tty == 0 {
+		return nil
+	}
 	fg := 0
 	for _, p := range procs {
-		if p.sid == sid && p.tty != 0 && p.tpgid > 0 {
+		if p.sid == t.sid && p.tty == t.tty && p.alive() && p.tpgid > 0 {
 			fg = p.tpgid
 			break
 		}
 	}
+	var pids []int
+	for _, p := range onTerminal(procs, t) {
+		if p.pgrp == fg {
+			pids = append(pids, p.pid)
+		}
+	}
+	return pids
+}
+
+// afterLeader decides which processes of the terminal get a signal now
+// that the leader of its session is gone: hup gets SIGHUP, and hupCont
+// SIGHUP and then SIGCONT. The caller gets nothing, and after a hangup the
+// foreground of now gets nothing: the foreground of the hangup got its
+// signal then.
+func afterLeader(procs []proc, t terminal, hungUp bool) (hup, hupCont []int) {
+	byPID := make(map[int]proc, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	on := onTerminal(procs, t)
 	// A group is orphaned when no process of it has a parent in the session
 	// outside the group: nobody of the session is left to continue it.
 	stopped := map[int]bool{}
 	held := map[int]bool{}
-	for _, p := range procs {
-		if p.sid != sid || p.pgrp == own {
-			continue
-		}
+	for _, p := range on {
 		if p.state == 'T' {
 			stopped[p.pgrp] = true
 		}
-		if q, ok := byPID[p.ppid]; ok && q.sid == sid && q.pgrp != p.pgrp {
+		if q, ok := byPID[p.ppid]; ok && q.alive() && q.sid == t.sid && q.pgrp != p.pgrp {
 			held[p.pgrp] = true
 		}
 	}
-	for g := range stopped {
-		if !held[g] {
-			hupCont = append(hupCont, g)
+	for _, p := range on {
+		if stopped[p.pgrp] && !held[p.pgrp] {
+			hupCont = append(hupCont, p.pid)
 		}
 	}
-	slices.Sort(hupCont)
-	if fg > 0 && fg != own && !slices.Contains(hupCont, fg) {
-		hup = append(hup, fg)
+	if !hungUp {
+		for _, pid := range foreground(procs, t) {
+			if !slices.Contains(hupCont, pid) {
+				hup = append(hup, pid)
+			}
+		}
 	}
+	slices.Sort(hup)
+	slices.Sort(hupCont)
 	return hup, hupCont
 }

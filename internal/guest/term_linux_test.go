@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -15,8 +16,10 @@ import (
 // startTerm runs the helper's term command on a new terminal, as an exec of
 // Docker runs it: the leader of a session of its own, with the terminal as
 // its controlling terminal and as its three descriptors. env is added to
-// the environment of the helper. What the terminal shows is read away.
-func startTerm(t *testing.T, env []string, argv ...string) *exec.Cmd {
+// the environment of the helper. What the terminal shows is read away. It
+// gives the far end of the terminal too, which Docker closes when its exec
+// ends.
+func startTerm(t *testing.T, env []string, argv ...string) (*exec.Cmd, *os.File) {
 	t.Helper()
 	master, slave, err := openTerminal(TermSize{Cols: 80, Rows: 24})
 	if err != nil {
@@ -35,7 +38,7 @@ func startTerm(t *testing.T, env []string, argv ...string) *exec.Cmd {
 		cmd.Process.Kill()
 		master.Close()
 	})
-	return cmd
+	return cmd, master
 }
 
 // waitFor waits for a file to hold want.
@@ -72,7 +75,7 @@ func exitOf(t *testing.T, cmd *exec.Cmd, limit time.Duration) int {
 // status of its program.
 func TestTheLeaderOfATerminalPassesTheHangUpToItsProgram(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := startTerm(t, nil, "sh", "-c",
+	cmd, _ := startTerm(t, nil, "sh", "-c",
 		`trap 'echo hup >>`+log+`' HUP; trap 'echo cont >>`+log+`; exit 7' CONT; echo up >`+log+`; while :; do sleep 0.1; done`)
 	waitFor(t, log, "up", 5*time.Second)
 	cmd.Process.Signal(syscall.SIGHUP)
@@ -88,11 +91,11 @@ func TestTheLeaderOfATerminalPassesTheHangUpToItsProgram(t *testing.T) {
 // gives it, 128 and the number of the signal, as Docker gave it for a
 // program it started itself.
 func TestTheLeaderOfATerminalEndsWithTheStatusOfItsProgram(t *testing.T) {
-	cmd := startTerm(t, nil, "sh", "-c", `kill -KILL $$`)
+	cmd, _ := startTerm(t, nil, "sh", "-c", `kill -KILL $$`)
 	if code := exitOf(t, cmd, 5*time.Second); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the leader ended with %d, want %d", code, 128+int(syscall.SIGKILL))
 	}
-	cmd = startTerm(t, nil, "no-such-program-here")
+	cmd, _ = startTerm(t, nil, "no-such-program-here")
 	if code := exitOf(t, cmd, 5*time.Second); code != 127 {
 		t.Fatalf("a program that is not there gives %d, want 127", code)
 	}
@@ -108,7 +111,7 @@ func TestTheHangUpOfATerminalLeavesAJobInASessionOfItsOwn(t *testing.T) {
 	const mark = SessionMark + "=" + TermMark + "keepsjob"
 	dir := t.TempDir()
 	kept := filepath.Join(dir, "kept")
-	cmd := startTerm(t, []string{mark}, "sh", "-c",
+	cmd, _ := startTerm(t, []string{mark}, "sh", "-c",
 		`setsid sh -c 'echo $$ >`+kept+`; exec sleep 60' </dev/null >/dev/null 2>&1 & exec sleep 60`)
 	job := pidIn(t, kept)
 	t.Cleanup(func() { syscall.Kill(job, syscall.SIGKILL) })
@@ -171,4 +174,148 @@ func TestTheSessionCommandOnATerminalIsTheLeaderOfItsTerminal(t *testing.T) {
 		}
 	}
 	t.Fatalf("the command line of the helper is %q; the hangup does not take it for the leader of a terminal", raw)
+}
+
+// A hangup reaches the group in the foreground at that moment, also under a
+// program that passes SIGHUP on to nobody and keeps running, as a nested
+// shell under such a program or under su. Linux signals that group when the
+// far end goes away, whatever the leader does. The leader then ends within
+// leaderWait, so that Docker closes the far end of the terminal.
+func TestAHangUpEndsTheForegroundOfAProgramThatKeepsRunning(t *testing.T) {
+	dir := t.TempDir()
+	job, log := filepath.Join(dir, "job"), filepath.Join(dir, "log")
+	cmd, _ := startTerm(t, nil, "sh", "-c",
+		`trap 'echo caught >>`+log+`' HUP; sleep 60 & echo $! >`+job+`; while :; do sleep 0.2; done`)
+	pid := pidIn(t, job)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	start := time.Now()
+	cmd.Process.Signal(syscall.SIGHUP)
+	if !gone(pid, 2*time.Second) {
+		t.Fatal("the job in the foreground runs on after the hangup")
+	}
+	if code := exitOf(t, cmd, leaderWait+2*time.Second); code != 128+int(syscall.SIGHUP) {
+		t.Fatalf("the leader ended with %d after %v, want %d", code, time.Since(start), 128+int(syscall.SIGHUP))
+	}
+	waitFor(t, log, "caught", time.Second)
+}
+
+// A program that ignores SIGHUP and reads its terminal reads the end of it
+// once the leader ended and Docker closed the far end, as it reads it at
+// once on Linux. The leader ends within leaderWait, not with the program.
+func TestAProgramThatIgnoresTheHangUpReadsTheEndOfItsTerminal(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cmd, master := startTerm(t, nil, "sh", "-c",
+		`trap '' HUP; echo up >`+log+`; read x; echo "read $?" >>`+log)
+	waitFor(t, log, "up", 5*time.Second)
+	cmd.Process.Signal(syscall.SIGHUP)
+	if code := exitOf(t, cmd, leaderWait+2*time.Second); code != 128+int(syscall.SIGHUP) {
+		t.Fatalf("the leader ended with %d, want %d", code, 128+int(syscall.SIGHUP))
+	}
+	master.Close()
+	waitFor(t, log, "read ", 5*time.Second)
+}
+
+// A program that a stop signal of the terminal stopped is continued: it
+// leads its group under the leader, and Linux drops such a stop for a
+// program that leads a session, where no shell can continue it. Ctrl-Z
+// left such a program stopped, and its client waiting.
+func TestTheLeaderOfATerminalContinuesAProgramThatAStopOfTheTerminalStopped(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cmd, _ := startTerm(t, nil, "sh", "-c", `kill -TSTP $$; echo after >`+log)
+	if code := exitOf(t, cmd, 5*time.Second); code != 0 {
+		t.Fatalf("the leader ended with %d, want 0", code)
+	}
+	waitFor(t, log, "after", time.Second)
+}
+
+// On Kubernetes the helper holds the far end of the terminal, and the end of
+// its engine ends it: a program that ignores SIGHUP and reads its terminal
+// reads its end within leaderWait, as on Linux. The terminal of gVisor does
+// not end a read when its far end closes, so the helper first types the line
+// kill and the end-of-file characters. The program here reads its terminal
+// raw, and sees both.
+func TestASessionOnATerminalGivesItsReaderTheEndWhenItsEngineGoesAway(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; stty raw -echo; echo up >` + log + `; c=$(dd bs=1 count=2 2>/dev/null | od -An -c); echo "got:$c" >>` + log},
+		Env:  map[string]string{SessionMark: TermMark + "closes"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	waitFor(t, log, "up", 5*time.Second)
+	d.in.Close()
+	if got := waitFor(t, log, "got:", leaderWait+time.Second); !strings.Contains(got, "025 004") {
+		t.Fatalf("the program read %q, want the line kill and the end-of-file characters", got)
+	}
+	d.waitEnd(sessionEndWait)
+}
+
+// A line that the person typed but did not send does not run when the
+// session ends, as on Linux: a program that reads the terminal reads its end
+// and not the line.
+func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; IFS= read -r line; echo "read:$line." >>` + log},
+		Env:  map[string]string{SessionMark: TermMark + "unsent"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	waitFor(t, log, "up", 5*time.Second)
+	d.send(FrameStdin, []byte("touch half-typed"))
+	d.in.Close()
+	if got := waitFor(t, log, "read:", leaderWait+time.Second); !strings.Contains(got, "read:.") {
+		t.Fatalf("the program read %q, want the end of its terminal and no line", got)
+	}
+	d.waitEnd(sessionEndWait)
+}
+
+// exitWithin reads frames to the exit frame within limit, and gives the
+// status.
+func exitWithin(t *testing.T, d *daemonEnd, limit time.Duration) int {
+	t.Helper()
+	got := make(chan int, 1)
+	go func() {
+		for {
+			typ, p, err := ReadFrame(d.out)
+			if err != nil {
+				got <- -1
+				return
+			}
+			if typ == FrameExit {
+				var x Exit
+				json.Unmarshal(p, &x)
+				got <- x.ExitCode
+				return
+			}
+		}
+	}()
+	select {
+	case code := <-got:
+		return code
+	case <-time.After(limit):
+		t.Fatalf("the session gave no exit within %v", limit)
+		return 0
+	}
+}
+
+// A session ends with its program also while a job that the program left in
+// the background writes all the time: the output stays open for what the
+// program wrote and a bound after that, and the client gets the status.
+// Such a job kept the session open for as long as it wrote.
+func TestASessionEndsWithItsProgramWhileAJobWritesOn(t *testing.T) {
+	for _, term := range []*TermSize{nil, {Cols: 80, Rows: 24}} {
+		dir := t.TempDir()
+		up, pid := filepath.Join(dir, "up"), filepath.Join(dir, "pid")
+		d := startSession(t, SessionSpec{
+			Argv: []string{"sh", "-c", `(trap '' HUP; echo $$ >` + pid + `; : >` + up + `; while :; do echo x; sleep 0.1; done) &
+while [ ! -e ` + up + ` ]; do sleep 0.05; done; exit 3`},
+			Term: term,
+		})
+		job := pidIn(t, pid)
+		t.Cleanup(func() { syscall.Kill(job, syscall.SIGKILL) })
+		if code := exitWithin(t, d, drainGrace+drainBound+3*time.Second); code != 3 {
+			t.Fatalf("the session ended with %d, want the status of its program, 3 (terminal %v)", code, term != nil)
+		}
+		d.send(FrameExitRead, nil)
+		d.waitEnd(5 * time.Second)
+	}
 }

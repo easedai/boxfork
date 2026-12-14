@@ -61,3 +61,13 @@ func ioctl(fd, req uintptr, arg unsafe.Pointer) error {
 	}
 	return nil
 }
+
+// queued is how many bytes a pipe or the end of a terminal holds for its
+// reader now, 0 where it cannot say.
+func queued(f *os.File) int {
+	var n int32
+	if control(f, func(fd uintptr) error { return ioctl(fd, fionread, unsafe.Pointer(&n)) }) != nil {
+		return 0
+	}
+	return int(n)
+}
