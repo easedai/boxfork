@@ -1727,7 +1727,8 @@ with Toolkit() as kit:
 ## Limits
 
 - The tool kit is sync only. An async program calls it with `asyncio.to_thread`.
-- The async client does not send a request again. If the daemon closes a connection at the time that the client sends on it, the call raises `DaemonUnreachable`. The daemon closes a connection after 2 minutes without a request.
+- The async client does not send a request again on a connection that the daemon closed. If the daemon closes a connection at the time that the client sends on it, the call raises `DaemonUnreachable`. The daemon closes a connection after 2 minutes without a request.
+- Both clients send a `GET` request again in one case only, a restart of the daemon. The daemon answered the program before, and now it refuses the connection or answers 503 `daemon_stopping`. The clients send the request again for a maximum of 10 seconds. A request that changes something is never sent again. For a refused connection, `DaemonUnreachable` then says that the daemon was stopped or restarts, and that nothing was done.
 - An upload of a large file can raise `DaemonUnreachable` for a sandbox that does not exist or for a wrong API key. In a test on one computer, a file of 1 MiB got this error and a file of 300 KiB did not. The daemon sends its 404 or 401 answer before it reads the file, and then closes the connection. Both clients see the closed connection first, and the answer is lost. A small file gets `NotFound` or `Unauthorized`.
 - The SDK does not give the `model` and `min_memory_mb` filters of the `gpu` field of the HTTP API. `gpu` is a number.
 - `Snapshot` has no method to get one snapshot by its identifier. Use `Snapshot.list()`.

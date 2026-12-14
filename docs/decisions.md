@@ -1586,6 +1586,7 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
 - One sandbox has a maximum of 32 sessions at once by default on Kubernetes, the value `api.maxSessions` of the chart. A daemon keeps 128.
   A session keeps its place until its processes are gone. The refusal at the limit has `Retry-After: 5`.
 - A terminal session that ends without the exit status of its program gets a last frame, `ShellCut`, with the reason in words.
+  The daemon then sends the same words in an error frame, because a client of 0.4.1 or earlier ignores `ShellCut` and shows an error frame. A client of a later build reads nothing after `ShellCut`.
   A bridge is cut with a reset, which carries nothing. So the text of the error of a cut names each cause, also the 45 seconds of a client that took nothing.
 - A pod with a helper of an earlier build gets 409 with the code `helper_too_old`, and the message says to make the sandbox again.
 - An API server before Kubernetes 1.30 gets 501 with the code `unsupported` before the manager touches the sandbox.

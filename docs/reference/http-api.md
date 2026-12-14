@@ -180,7 +180,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. | Yes. The daemon gives the GPUs before it starts the container. | Wait for a free GPU, or ask for fewer GPUs. `GET /v1/gpus` shows who holds each GPU. |
 | `gpu_check_failed` | 502 | The container does not see the GPUs it was given, or its GPU driver fails. | Yes. A create or fork leaves no sandbox; a reset keeps the sandbox as it was; a failed wake leaves it suspended with its files. | Check the GPU setup of the container engine, for example `--gpu-driver`, then try again. |
 | `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. Also: a sandbox, or a control service, carries the most terminal sessions and port bridges of its `--max-sessions`. Such an answer has `Retry-After: 5`. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. Close a session, or wait for one to end. |
-| `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. | Yes. The daemon answers before the upgrade of the connection, and opened nothing. | Send the request again when the daemon runs. |
+| `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. Each route also gives this code to a request that still runs when the stop waited 5 seconds for it: the daemon ended the work of the request. A streamed command gets an `error` event with this code. | For a terminal session or a port bridge, yes: the daemon answers before the upgrade of the connection, and opened nothing. For a request that the stop ended, no: the daemon did a part of the work, and it ended a command with all that the command started. | Send the request again when the daemon runs. For a request that the stop ended, read the state first. |
 | `control_stopping` | 503 | Only from a control service: it stops, so it opens no terminal session and no port bridge. The sandboxes continue to run in their clusters. | Yes. The control service answers before it sends the request to a cluster. | Send the request again when the control service runs. |
 | `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. | | Do not send it again to this host. The message gives the reason. |
 | `not_permitted` | 403 | The daemon can do the operation, but its administrator did not permit it. Now this is a trusted sandbox on a daemon without `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). | Yes. The daemon refuses before it makes a container. A suspended sandbox stays suspended with its files. | Leave `isolation` out, or ask the administrator. The message names the flag. |
@@ -616,6 +616,7 @@ Status codes:
 | 409 | `sandbox_paused` | The sandbox is paused. |
 | 409 | `sandbox_reset` | A reset of the sandbox stopped the command. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
+| 503 | `daemon_stopping` | The daemon stopped while the command ran, and it ended the command. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 | 502 | `gpu_check_failed` | The new container failed its GPU check. The sandbox stays suspended, with its files. |
 
@@ -674,7 +675,7 @@ Without the header, each line is one JSON object, as before. The SDKs and the CL
 | `stdout` | `data` (string, base64) | A part of the standard output. |
 | `stderr` | `data` (string, base64) | A part of the standard error output. |
 | `exit` | `exit_code` (integer), `signal`, `timed_out`, `error` | The command ended. This is the last event. The fields have the same meaning as in the answer without a stream. |
-| `error` | `message` (string), `code` (string) | The command did not end in the usual way. This is the last event. `code` is `sandbox_reset` when a reset stopped the command. In other cases `code` is absent: the daemon lost the connection to the sandbox. |
+| `error` | `message` (string), `code` (string) | The command did not end in the usual way. This is the last event. `code` is `sandbox_reset` when a reset stopped the command, and `daemon_stopping` when the daemon stopped and ended the command. In other cases `code` is absent: the daemon lost the connection to the sandbox. |
 
 Rules for the stream:
 
@@ -787,9 +788,9 @@ One frame is three parts, one after the other:
 | 0 | Data | Both | From the client, what the person typed. From the daemon, what the program wrote to its output. |
 | 1 | Resize | To the daemon | Four bytes: the columns and then the rows, each as two bytes with the biggest byte first. |
 | 2 | Exit | From the daemon | Four bytes: the exit code of the program, with the biggest byte first. This is the last frame. |
-| 3 | Error output | From the daemon | What the program wrote to its error output. Only in a session without a terminal. |
+| 3 | Error output | From the daemon | What the program wrote to its error output, in a session without a terminal. In both kinds of session, the reason of a cut frame also comes in one error frame after the cut frame. |
 | 4 | End of input | To the daemon | Empty. It says that nothing more comes. In both kinds of session. |
-| 5 | Cut | From the daemon | Text for a person: why the session ended without the exit code of its program. This is the last frame, and the end of the stream follows it. |
+| 5 | Cut | From the daemon | Text for a person: why the session ended without the exit code of its program. A client reads it as the last frame. The daemon then sends the same text in an error frame, for a client of 0.4.1 or earlier, and then the end of the stream. |
 
 Rules for the frames:
 
@@ -797,7 +798,8 @@ Rules for the frames:
 - The daemon closes the connection on a frame of a type that it does not know.
 - A client must ignore a frame of a type that it does not know. A later version can add one.
 - In a session with a terminal, the terminal joins the two outputs of the program.
-  A data frame then holds no mark of standard output or standard error, and the daemon sends no error frame.
+  A data frame then holds no mark of standard output or standard error.
+  The daemon sends no error frame, but the one after a cut frame.
 - In a session without a terminal the two outputs are apart: the output in data frames and the error output in error frames.
   The order between the two is the order in which the program wrote them, as far as the engine keeps it.
 - A data frame and an end-of-input frame reach the program in the order in which the client sent them.
@@ -846,8 +848,12 @@ A connection that is closed while input on it is unread is a reset of the connec
 A reset drops what the client did not read yet, which is the end of the output and the exit frame.
 
 A session can also end with no exit frame. The client then does not know how the program ended.
-The daemon sends a cut frame with the reason in its place, and then it closes the connection.
-A client of an earlier build ignores that frame and reads the end of the stream.
+The daemon sends a cut frame with the reason in its place.
+Then it sends the reason again in an error frame, as the line `boxfork: <reason>`, and it closes the connection.
+With a terminal, the line starts and ends with a carriage return and a line feed: the terminal of the client is in raw mode.
+
+A client of 0.4.1 or earlier ignores the cut frame, which it does not know, and shows the error frame on its error output.
+A client must stop at the cut frame, so that it does not show the reason two times.
 This happens in these cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
@@ -865,6 +871,7 @@ This happens in these cases:
   The reason in the cut frame says which.
 - Through a control service, the connection to the cluster ended before the last frame, or the control service stopped.
   The control service sends the cut frame in these two cases.
+  The control service sends no error frame after a cut frame, and it does not send on the error frame of the daemon. Thus a client of 0.4.1 or earlier gets no reason through a control service.
 
 The output, the error output, the exit code and the end of a session come from the program and the helper in the sandbox.
 They are as trusted as the code in the sandbox. A program in the sandbox can give any exit code and any output.
