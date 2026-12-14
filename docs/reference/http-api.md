@@ -142,6 +142,16 @@ Www-Authenticate: Bearer realm="boxfork"
 {"error":{"code":"unauthorized","message":"send the API key as \"Authorization: Bearer <key>\""}}
 ```
 
+A request with a wrong key gets a different message. The message tells where the server keeps its key, so it is not the same for each server:
+
+- A daemon names the file `api-key` in its data directory.
+- The API service on Kubernetes names its Secret, the key in the Secret, and the `kubectl` command that prints the key.
+- The control service names the file `api-key` in its own data directory.
+
+Each wrong key gets the same message, with nothing of the key that the client sent.
+The server writes the wrong keys to its log, a maximum of one line each minute, with their number and the last address.
+[The API answers 401](../troubleshooting.md#the-api-answers-401) gives each message and the line of the log.
+
 The daemon has one API key. A client that has the key can see and change all sandboxes.
 [configuration.md](configuration.md) tells you where the daemon keeps the key.
 

@@ -31,7 +31,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | `boxfork ls` shows the state `suspended` | The sandbox was idle for its idle time. | [A sandbox is suspended](#a-sandbox-is-suspended) |
 | `boxfork rmsnapshot` fails with `in use` in the message | Sandboxes or a pool use the snapshot. | [A snapshot cannot be deleted](#a-snapshot-cannot-be-deleted) |
 | **A client is refused** | | |
-| A client gets `the API key is not the key of this daemon` (HTTP 401) | The client sends a key that is not the key of the daemon. | [The API answers 401](#the-api-answers-401) |
+| A client gets `the API key is not the key of this daemon`, `of this API service` or `of this control service` (HTTP 401) | The client sends a key that is not the key of the server. | [The API answers 401](#the-api-answers-401) |
 | **The client on a Mac** | | |
 | macOS does not open `boxfork`, because Apple cannot examine it | The program has the quarantine mark of a browser download, and it has no signature of Apple. | [A file that a browser downloaded](install.md#a-file-that-a-browser-downloaded) |
 | `command not found: boxfork` after `install-client.sh` | `~/.local/bin` is not on the `PATH` of the shell. | [Install the client on a Mac](install.md#install-the-client-on-a-mac) |
@@ -689,11 +689,30 @@ The daemon runs and answers, but it refuses the requests of a client.
 
 ### The API answers 401
 
-A client gets `the API key is not the key of this daemon` because its request has a different key.
-The message also gives the file of the key and `BOXFORK_API_KEY`.
+A client gets a message such as `the API key is not the key of this daemon` when its request has a different key.
+The message tells where the server keeps its key, and it tells you to give that key to the client in `BOXFORK_API_KEY`.
+Each server gives its own message:
+
+| Server | Start of the message | The key is in |
+|---|---|---|
+| A daemon, `boxfork serve` | `the API key is not the key of this daemon` | The file `api-key` in the data directory of the daemon (`--data-dir`). |
+| The API service on Kubernetes | `the API key is not the key of this API service` | A key of a Secret in the namespace of the release. The message gives the name of the Secret, the name of the key and the `kubectl` command that prints the key. |
+| The control service, `boxfork-control serve` | `the API key is not the key of this control service` | The file `api-key` in the data directory of the control service (`--data-dir`). |
+
 A request without a key gets `send the API key as "Authorization: Bearer <key>"`.
 The answer has the HTTP status 401 and the code `unauthorized`. Only `GET /v1/health` needs no key.
 The CLI prints this message after `boxfork:`, and the Python SDK raises `Unauthorized`.
+
+The server also writes the wrong keys to its log, as a warning with the message `requests with a wrong API key were refused`:
+
+- `count` is the number of wrong keys since the line before.
+- `last_from` is the address of the last of them.
+
+The first wrong key after a quiet minute gets a line at once.
+The wrong keys of the next minute get one line together, at the end of that minute.
+Thus a program that tries many keys adds a maximum of one line each minute. The line holds no part of a key.
+A request without a key gets no line.
+The server does not stop or slow a client that sends wrong keys.
 
 The daemon accepts the key in the header `Authorization: Bearer <key>` or in the header `X-API-Key`.
 A client uses the first key that it finds:
@@ -712,22 +731,29 @@ These are the causes:
   That file can hold the key of a different daemon, for example a daemon that the user started before.
 - The daemon has a new key. The daemon makes a new key when the file `api-key` is not there at its start.
 - The address goes to a different daemon, for example through a tunnel to a different machine.
+- On Kubernetes, the Secret has a new key. With `helm template`, as GitOps tools use it, the chart makes a new key each time.
 
 To correct the problem:
 
 1. Make sure that the daemon answers: `curl http://127.0.0.1:7070/v1/health`. Use the address of your daemon.
 2. Make sure that the answer is `{"status":"ok"}`. This route needs no key.
-3. Read the key of the daemon. For the service of the installer, run `sudo cat /var/lib/boxfork/api-key`.
+3. Read the key of the server:
+   - For the service of the installer, run `sudo cat /var/lib/boxfork/api-key`.
+   - For the API service on Kubernetes, run the `kubectl` command that the message gives.
+   - For the control service, read the file `api-key` in its data directory.
 4. Find the key that the client sends: the `--key` flag, `BOXFORK_API_KEY` or the file.
 5. Give the correct key to the client: `export BOXFORK_API_KEY=<key>`.
 6. Run `boxfork info`.
 
 A different error is `no API key: set BOXFORK_API_KEY, or pass --key`. In that case, the client found no key and sent no request.
-The check of the key is `auth` in [internal/api/server.go](../internal/api/server.go).
+The check of the key and the line of the log are `KeyCheck` in [internal/api/server.go](../internal/api/server.go).
+The message of the API service is `wrongKey` in [operator/cmd/boxfork-operator/main.go](../operator/cmd/boxfork-operator/main.go).
 
 ## Not proven
 
 - The GPU path ran on one NVIDIA L4 on Google Cloud. The other GPU procedures on this page come from the code and from tests with stand-ins.
 - On x86_64, boxfork runs in CI and ran on Google Cloud VMs. Nobody ran it on a real AWS account.
 - The installer ran on Ubuntu 24.04 on arm64 and on x86_64. On a system without `apt`, its steps ran only against stand-ins.
+- The message of the API service to a wrong key comes from a test of the chart and a test of the API service. Nobody read it on a real cluster.
+- The tests move a clock of their own for the line about wrong keys at the end of a minute. With the real clock, it ran one time only, on a control service on macOS.
 - A change to the code can change an error text. Change this page in the same pull request as the text.
