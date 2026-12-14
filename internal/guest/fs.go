@@ -338,6 +338,12 @@ func fsWrite(path string, mode uint32, in io.Reader, out io.Writer) int {
 	// Write beside the target and rename, so a reader never sees half a file.
 	tmp, err := os.CreateTemp(dir, ".boxfork-write-*")
 	if err != nil {
+		// The client named the target and never this file, so the message
+		// names the directory that refused it.
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = &fs.PathError{Op: pe.Op, Path: dir, Err: pe.Err}
+		}
 		return fail(err)
 	}
 	tmpName := tmp.Name()

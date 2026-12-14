@@ -1012,6 +1012,13 @@ So the copy of one file has the bounds and the modes of the copy of a tree.
 
 - If the target is a directory, or a link to a directory, the file goes into it.
   Its name is then the last name of the path that you gave. No name of the sandbox is used.
+- If the target ends with `/`, the command makes that directory and each directory above it that is not there, as `mkdir -p` does.
+  The file then goes into that directory.
+  `cp` and `docker cp` stop with an error when such a directory is not there.
+  This command makes it, because the first copy out of a sandbox often goes into a new directory, for example `./out/`.
+- If the target does not end with `/`, the directory of the target must exist.
+  If it does not exist, the command stops with status 1, and the message names that directory.
+  The command does not make the directory, because a mistake in the path then makes nothing on your machine.
 - The file is `0644`, or `0755` where the sandbox says that the file is a program.
   **This changed.** The copy of one file took the permission bits of the sandbox before, less your umask.
   It now takes the mode that each file of a directory gets, and no set-uid bit of the sandbox arrives.
@@ -1022,6 +1029,7 @@ So the copy of one file has the bounds and the modes of the copy of a tree.
   Nothing is written through the link.
 - A target that is a file is replaced, whole or not at all.
 - If the copy stops before the end, the command leaves the target as it was and gives status 1.
+  A directory that the command made for a target that ends with `/` stays.
 
 A directory into a sandbox:
 

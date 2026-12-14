@@ -201,6 +201,132 @@ func TestCpOfOneFileIsUnchanged(t *testing.T) {
 	}
 }
 
+// inTheSandbox writes one file of the sandbox of a test, which has the paths
+// of this machine, and gives its path.
+func inTheSandbox(t *testing.T, c *cli, name, body string) string {
+	t.Helper()
+	at := filepath.Join(c.dir, name)
+	if err := os.WriteFile(at, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// A destination that ends with a separator is a directory. cp makes it as
+// mkdir -p does, with each directory above it that is not there, and the
+// file goes into it under its own name. The first copy out of a sandbox
+// goes into ./out/, which is not there yet.
+func TestCpOutToADestinationThatEndsWithASeparatorMakesTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "result.json", `{"ok":true}`)
+	home := t.TempDir()
+	for _, to := range []string{"out", filepath.Join("a", "b", "c")} {
+		o := c.run("cp", id+":"+src, filepath.Join(home, to)+"/")
+		if o.status != 0 {
+			t.Fatalf("cp into %s/, which is not there: %+v", to, o)
+		}
+		if got, err := os.ReadFile(filepath.Join(home, to, "result.json")); err != nil || string(got) != `{"ok":true}` {
+			t.Errorf("%s/result.json holds %q (%v), want the file of the sandbox", to, got, err)
+		}
+	}
+}
+
+// Without the separator the destination is a file, and the directory that
+// holds it must be there, as for cp and docker cp. The message names that
+// directory and not the temporary file that the copy writes first, which
+// the person never named, and the copy makes nothing.
+func TestCpOutToAFileWhoseDirectoryIsNotThereNamesTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "result.json", `{"ok":true}`)
+	home := t.TempDir()
+	missing := filepath.Join(home, "nope", "deeper")
+	o := c.run("cp", id+":"+src, filepath.Join(missing, "r.json"))
+	if o.status != 1 {
+		t.Fatalf("cp to a file in a directory that is not there: %+v", o)
+	}
+	if !strings.Contains(o.stderr, "the directory "+missing+" does not exist") || strings.Contains(o.stderr, ".boxfork-") {
+		t.Errorf("the message does not name the directory %s and only that: %q", missing, o.stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "nope")); err == nil {
+		t.Error("the copy made a directory that the person did not ask for")
+	}
+	// A file where the directory must be is named in the same way.
+	file := filepath.Join(home, "a-file")
+	if err := os.WriteFile(file, []byte(ownFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o = c.run("cp", id+":"+src, filepath.Join(file, "r.json"))
+	if o.status != 1 || !strings.Contains(o.stderr, "the directory "+file+":") || strings.Contains(o.stderr, ".boxfork-") {
+		t.Errorf("cp to a file below a file: %+v", o)
+	}
+}
+
+// A directory in the place of the file is named, and it stays as it was.
+func TestCpOutToTheNameOfADirectoryNamesTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := inTheSandbox(t, c, "result.json", `{"ok":true}`)
+	home := t.TempDir()
+	inTheWay := filepath.Join(home, "result.json")
+	if err := os.Mkdir(inTheWay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o := c.run("cp", id+":"+src, home+"/")
+	if o.status != 1 || !strings.Contains(o.stderr, inTheWay+" is a directory") || strings.Contains(o.stderr, ".boxfork-") {
+		t.Errorf("cp to the name of a directory: %+v", o)
+	}
+	if st, err := os.Lstat(inTheWay); err != nil || !st.IsDir() {
+		t.Errorf("the directory in the way is now %v (%v)", st, err)
+	}
+}
+
+// Into a sandbox the helper makes each directory of the destination that is
+// not there, with the separator at the end and without it. A write of the
+// HTTP API does the same (Manager.WriteFile).
+func TestCpIntoASandboxMakesTheDirectoriesOfTheDestination(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ to, at string }{
+		{filepath.Join(c.dir, "out") + "/", filepath.Join(c.dir, "out", "f.txt")},
+		{filepath.Join(c.dir, "a", "b", "x.txt"), filepath.Join(c.dir, "a", "b", "x.txt")},
+	} {
+		if o := c.run("cp", src, id+":"+tc.to); o.status != 0 {
+			t.Fatalf("cp into %s of the sandbox: %+v", tc.to, o)
+		}
+		if got, err := os.ReadFile(tc.at); err != nil || string(got) != "hi\n" {
+			t.Errorf("%s holds %q (%v), want the file", tc.at, got, err)
+		}
+	}
+}
+
+// A directory of the sandbox that does not take the file is named in the
+// message, and not the temporary file that the helper writes first. Like the
+// test of a state file that cannot be written (suspend_test.go), this needs
+// a user other than root.
+func TestCpIntoADirectoryOfTheSandboxThatCannotBeWrittenNamesTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(c.dir, "locked")
+	if err := os.Mkdir(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	o := c.run("cp", src, id+":"+filepath.Join(locked, "x.txt"))
+	if o.status != 1 || !strings.Contains(o.stderr, locked+": permission denied") || strings.Contains(o.stderr, ".boxfork-") {
+		t.Errorf("cp into a directory of the sandbox that cannot be written: %+v", o)
+	}
+}
+
 // A directory that is above a bound is refused, and the message names no
 // flag of another command: --dir and --no-copy are flags of boxfork run.
 func TestCpRefusesADirectoryThatIsTooLargeWithoutNamingAnotherCommandsFlags(t *testing.T) {
