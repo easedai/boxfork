@@ -282,6 +282,51 @@ func TestCpOutToTheNameOfADirectoryNamesTheDirectory(t *testing.T) {
 	}
 }
 
+// Into a sandbox the helper makes each directory of the destination that is
+// not there, with the separator at the end and without it. A write of the
+// HTTP API does the same (Manager.WriteFile).
+func TestCpIntoASandboxMakesTheDirectoriesOfTheDestination(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ to, at string }{
+		{filepath.Join(c.dir, "out") + "/", filepath.Join(c.dir, "out", "f.txt")},
+		{filepath.Join(c.dir, "a", "b", "x.txt"), filepath.Join(c.dir, "a", "b", "x.txt")},
+	} {
+		if o := c.run("cp", src, id+":"+tc.to); o.status != 0 {
+			t.Fatalf("cp into %s of the sandbox: %+v", tc.to, o)
+		}
+		if got, err := os.ReadFile(tc.at); err != nil || string(got) != "hi\n" {
+			t.Errorf("%s holds %q (%v), want the file", tc.at, got, err)
+		}
+	}
+}
+
+// A directory of the sandbox that does not take the file is named in the
+// message, and not the temporary file that the helper writes first. Like the
+// test of a state file that cannot be written (suspend_test.go), this needs
+// a user other than root.
+func TestCpIntoADirectoryOfTheSandboxThatCannotBeWrittenNamesTheDirectory(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(c.dir, "locked")
+	if err := os.Mkdir(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	o := c.run("cp", src, id+":"+filepath.Join(locked, "x.txt"))
+	if o.status != 1 || !strings.Contains(o.stderr, locked+": permission denied") || strings.Contains(o.stderr, ".boxfork-") {
+		t.Errorf("cp into a directory of the sandbox that cannot be written: %+v", o)
+	}
+}
+
 // A directory that is above a bound is refused, and the message names no
 // flag of another command: --dir and --no-copy are flags of boxfork run.
 func TestCpRefusesADirectoryThatIsTooLargeWithoutNamingAnotherCommandsFlags(t *testing.T) {
