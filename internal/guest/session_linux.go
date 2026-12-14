@@ -32,11 +32,3 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
-
-// The requests of Linux for the attributes of a terminal: get them, and set
-// them once the terminal dropped what it holds for its reader. They are the
-// same on amd64 and arm64.
-const (
-	getAttr     = 0x5401 // TCGETS
-	setAttrDrop = 0x5404 // TCSETSF
-)

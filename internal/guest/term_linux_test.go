@@ -270,11 +270,10 @@ func stateOf(pid int) byte {
 }
 
 // On Kubernetes the helper holds the far end of the terminal. When its
-// engine goes away, a program in raw mode that ignores SIGHUP and still
-// holds the foreground is ended, and it gets no byte that the person did
-// not type. The terminal of gVisor gives no end to such a program without
-// a key, and the helper gave it Ctrl-U and Ctrl-D as keys. Linux ends its
-// read, and such a program then ends.
+// engine goes away, a program in raw mode that ignores SIGHUP and holds the
+// foreground is ended, and it gets no byte that the person did not type:
+// the helper types nothing. It gave such a program Ctrl-U and Ctrl-D as
+// keys, and then its own end-of-file character.
 func TestARawReaderIsEndedWithNoByteWhenTheEngineGoesAway(t *testing.T) {
 	dir := t.TempDir()
 	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
@@ -296,34 +295,141 @@ func TestARawReaderIsEndedWithNoByteWhenTheEngineGoesAway(t *testing.T) {
 	}
 }
 
-// A program in canonical mode that ignores SIGHUP and does not read its
-// terminal runs on after the end of its session, as on Linux: the helper
-// ends only a program that waits for a key.
-func TestAProgramThatIgnoresTheHangUpAndDoesNotReadRunsOn(t *testing.T) {
-	log := filepath.Join(t.TempDir(), "log")
+// On Kubernetes a program of the foreground that ignores SIGHUP is ended
+// after the bound of the hangup, also when the program of the session died
+// at the hangup: here sh dies, and its sleep, which ignores SIGHUP, holds
+// the foreground. The helper waits for that end before it ends. The helper
+// ended when its program ended, and the sleep ran on.
+func TestTheForegroundThatIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
+	dir := t.TempDir()
+	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; sleep 6; echo after >>` + log},
-		Env:  map[string]string{SessionMark: TermMark + "sleeper"},
+		Argv: []string{"sh", "-c", `sh -c 'trap "" HUP; echo $$ >` + pidFile + `; exec sleep 30'; echo after >` + log},
+		Env:  map[string]string{SessionMark: TermMark + "fgchain"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	pid := pidIn(t, pidFile)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	start := time.Now()
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	if took := time.Since(start); took < leaderWait {
+		t.Fatalf("the helper ended %v after the hangup, before the bound of %v", took, leaderWait)
+	}
+	if st := stateOf(pid); st != 0 && st != 'Z' {
+		t.Fatalf("the sleep of the foreground is in state %q after the helper ended, want it ended", st)
+	}
+}
+
+// A job in the background of a shell that ignores the hangup on purpose,
+// with nohup, lives: it is not in the foreground, and nothing waits for it.
+func TestAJobUnderNohupLivesTheEndOfItsSession(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"bash", "--norc", "-i"},
+		Env:  map[string]string{SessionMark: TermMark + "nohup"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	d.send(FrameStdin, []byte("nohup sleep 30 >/dev/null 2>&1 & echo $! >"+log+"\n"))
+	pid := pidIn(t, log)
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	time.Sleep(time.Second)
+	if st := stateOf(pid); st == 0 || st == 'Z' {
+		t.Fatalf("the job under nohup ended with its session")
+	}
+}
+
+// A paste that is on its way when the engine goes away does not reach the
+// program: dash, which ignores SIGHUP, runs sleep 30 while 300 KB of lines
+// that end in a command with no Enter wait for the terminal. The engine
+// closes its stream and sends the hangup, as the daemon does. The command
+// does not run, and the helper ends within its bound although its write
+// waited. The helper typed the end of the input after the rest of the
+// paste, and dash ran the command; the helper waited for the paste.
+func TestAPasteOnItsWayDoesNotReachTheProgramWhenTheEngineGoesAway(t *testing.T) {
+	dir := t.TempDir()
+	x, log := filepath.Join(dir, "x"), filepath.Join(dir, "log")
+	if err := os.Mkdir(x, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; exec dash -i`},
+		Env:  map[string]string{SessionMark: TermMark + "paste"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
 	waitFor(t, log, "up", 5*time.Second)
+	d.send(FrameStdin, []byte("sleep 30\n"))
+	time.Sleep(500 * time.Millisecond)
+	paste := strings.Repeat("echo P >>"+filepath.Join(dir, "pasted")+"\n", 13000) + "rm -rf " + x
+	go func() {
+		for k := 0; k < len(paste); k += 4096 {
+			if WriteFrame(d.in, FrameStdin, []byte(paste[k:min(k+4096, len(paste))])) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(2 * time.Second)
+	start := time.Now()
 	d.in.Close()
+	d.cmd.Process.Signal(syscall.SIGHUP)
 	d.waitEnd(sessionEndWait)
-	waitFor(t, log, "after", 8*time.Second)
+	if took := time.Since(start); took > sessionEndWait {
+		t.Fatalf("the helper ended %v after the engine went away", took)
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(x); err != nil {
+		t.Fatalf("the command that was not sent ran: %v", err)
+	}
+}
+
+// From the start of the hangup no byte of input reaches the program. cat,
+// which ignores SIGHUP, starts to read 1 second after its session began,
+// and 300 KB of lines are on their way to it when the engine goes away. It
+// gets what the terminal held at the hangup, and none of the rest: the
+// helper went on to write the rest until it ended.
+func TestNoInputReachesTheProgramAfterTheHangUp(t *testing.T) {
+	dir := t.TempDir()
+	file, log := filepath.Join(dir, "file"), filepath.Join(dir, "log")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; sleep 1; exec cat >` + file},
+		Env:  map[string]string{SessionMark: TermMark + "cut"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	waitFor(t, log, "up", 5*time.Second)
+	paste := strings.Repeat("a line of the paste that is on its way to cat\n", 6500)
+	go func() {
+		for k := 0; k < len(paste); k += 4096 {
+			if WriteFrame(d.in, FrameStdin, []byte(paste[k:min(k+4096, len(paste))])) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(300 * time.Millisecond)
+	d.in.Close()
+	d.cmd.Process.Signal(syscall.SIGHUP)
+	d.waitEnd(sessionEndWait)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The terminal held about 16 KB at the hangup, and the input of the
+	// helper about 40 KB more.
+	if info.Size() > 32<<10 {
+		t.Fatalf("cat got %d bytes of the %d of the paste, more than the terminal held at the hangup", info.Size(), len(paste))
+	}
 }
 
 // A line that the person typed and did not send never reaches the program
-// when the session ends, also on a terminal without a line kill character,
-// as the terminal of gVisor is: the helper drops it, as a hangup of Linux
-// does. A program in canonical mode that ignores SIGHUP then reads the end
-// of its input while the terminal is still there. On gVisor, Ctrl-U of the
-// helper did not drop the line, and Ctrl-D gave the program "partial-two"
-// and 0x15.
+// when the session ends: cat, which ignores SIGHUP, has written the line
+// that was sent alone when the helper ended it.
 func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testing.T) {
 	dir := t.TempDir()
 	file, log := filepath.Join(dir, "file"), filepath.Join(dir, "log")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; cat >` + file + `; s=$?; if echo bye; then w=wrote; else w=failed; fi; echo "ended:$s $w" >>` + log},
+		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; cat >` + file},
 		Env:  map[string]string{SessionMark: TermMark + "unsent"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
@@ -334,9 +440,7 @@ func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testi
 	time.Sleep(200 * time.Millisecond)
 	d.in.Close()
 	d.waitEnd(sessionEndWait)
-	if got := waitFor(t, log, "ended:", 5*time.Second); !strings.Contains(got, "ended:0 wrote") {
-		t.Fatalf("the log of the program holds %q, want the end of cat while the terminal is there", got)
-	}
+	time.Sleep(time.Second)
 	if got, _ := os.ReadFile(file); string(got) != "line one\n" {
 		t.Fatalf("cat wrote %q, want only the line that was sent", got)
 	}

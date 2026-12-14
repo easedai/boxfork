@@ -46,10 +46,3 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
-
-// The requests of macOS for the attributes of a terminal: get them, and set
-// them once the terminal dropped what it holds for its reader.
-const (
-	getAttr     = syscall.TIOCGETA
-	setAttrDrop = syscall.TIOCSETAF
-)

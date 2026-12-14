@@ -82,13 +82,9 @@ const (
 	sessionEndWait = 5 * time.Second
 )
 
-// endRounds is how many times at most the helper gives the end of the
-// input to a dead terminal whose foreground a group still holds, endRound
-// apart: see endAll.
-const (
-	endRounds = 4
-	endRound  = 400 * time.Millisecond
-)
+// heldPoll is how often endAll looks whether a process that a hangup holds
+// is still there.
+const heldPoll = 100 * time.Millisecond
 
 // sessionSpecEnv carries the spec into the second image of the helper: see
 // runSession.
@@ -301,7 +297,17 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 		l.out(FrameStderr).Write([]byte("guest session: " + spec.Argv[0] + ": " + err.Error() + "\n"))
 		code = 126
 	}
-	return l.end(code, input)
+	code = l.end(code, input)
+	l.endMu.Lock()
+	if l.hanging {
+		// endAll began, and it ends the helper once the processes that the
+		// hangup holds are gone.
+		l.endMu.Unlock()
+		select {}
+	}
+	l.done = true
+	l.endMu.Unlock()
+	return code
 }
 
 // sessionLink is the helper's side of the frames of a session.
@@ -322,6 +328,13 @@ type sessionLink struct {
 	// lost is closed when the input ends without FrameExitRead, and read
 	// when FrameExitRead comes.
 	lost, read chan struct{}
+
+	// endMu orders the two ends of the helper: a hangup, which endAll
+	// takes to its end, and the end of the program, after which the
+	// helper returns. hanging is set when endAll began, done when the
+	// return began.
+	endMu         sync.Mutex
+	hanging, done bool
 }
 
 func newSessionLink(in io.Reader, out io.Writer, spec SessionSpec) *sessionLink {
@@ -411,50 +424,42 @@ func (l *sessionLink) guard(prog *sessionProg) {
 }
 
 // endAll ends the session and then the helper: nobody can read what its
-// processes write. A terminal hangs up as on Linux (termLeader.hangUp): its
-// program and its foreground get SIGHUP and then SIGCONT. The helper waits
-// for the program for leaderWait at most, as the rules of a terminal want
-// the end of its leader, and then ends, which closes its end of the
-// terminal: a program that reads the terminal reads its end. Each process
-// of a session without a terminal gets SIGHUP and then SIGKILL: the program
-// and what carries the mark.
+// processes write. A session whose program ended before the engine went
+// away needs no end: the helper returns with the status.
+//
+// A terminal hangs up as on Linux (termLeader.hangUp), and the helper never
+// writes a byte into it and never changes its settings (decision 45):
+//   - From the start of the hangup no byte of input reaches the terminal: the
+//     relay drops what comes, and a write that waits ends. A paste that is
+//     on its way does not reach the program.
+//   - The program and the group in the foreground get SIGHUP and then
+//     SIGCONT. The hangup records them, and each process of the session
+//     between them, as a nested shell that waits for its job.
+//   - After leaderWait, what is left of that record gets SIGKILL. On Linux
+//     such a process reads the end of the terminal, and the terminal of
+//     gVisor gives no end. A job in the background is not in the record,
+//     and lives, as on Linux.
+//   - The helper ends only then, also when the program ended at the hangup.
+//
+// Each process of a session without a terminal gets SIGHUP and then
+// SIGKILL: the program and what carries the mark.
 func (l *sessionLink) endAll(prog *sessionProg) {
+	l.endMu.Lock()
+	if l.done || prog.hasEnded() {
+		// The program ended before the engine went away: the helper
+		// returns with its status, and its jobs stay.
+		l.endMu.Unlock()
+		return
+	}
+	l.hanging = true
+	l.endMu.Unlock()
 	if prog != nil && prog.term != nil {
+		prog.cutInput()
 		prog.lead.hangUp(prog.proc)
-		select {
-		case <-prog.ended:
-		case <-time.After(leaderWait):
+		for end := time.Now().Add(leaderWait); time.Now().Before(end) && len(prog.lead.heldLeft()) > 0; {
+			time.Sleep(heldPoll)
 		}
-		// The terminal is dead from here, as on Linux, where each read of a
-		// terminal whose far end closed gives the end. The terminal of gVisor
-		// ends no read when its far end closes: a program that reads it, such
-		// as a nested shell whose job the hangup ended, or one that ignores
-		// SIGHUP, would wait for good. See endTypedInput. Not before the
-		// program ended or the bound passed: a shell that read the end before
-		// its SIGHUP would end without passing SIGHUP to its jobs.
-		//
-		// A nested shell can still be busy with its job when the program
-		// ends: it then reads later, or sets its own mode of the terminal
-		// again. So the end comes again while a process that the hangup
-		// found in the foreground, or that waits for it, is there, endRounds
-		// times at most. gVisor forgets the foreground once the leader of
-		// the session ended, so the hangup keeps that record.
-		canonical, left := true, true
-		for round := 0; round < endRounds && left; round++ {
-			canonical = endTypedInput(prog.term, prog.replica)
-			time.Sleep(endRound)
-			left = len(prog.lead.heldLeft()) > 0
-		}
-		// Such a process in a mode that is not canonical still waits for a
-		// key that never comes: a nested shell under readline, or one that
-		// ignores SIGHUP. On Linux its read gives the end, and it ends. No
-		// end reaches it here without a key, so it is ended (decision 45).
-		// A program in canonical mode that ignores SIGHUP and does not read
-		// its terminal keeps running, as on Linux. The timeout of the
-		// sandbox ends it.
-		if left && !canonical {
-			prog.lead.endHeld()
-		}
+		prog.lead.endHeld()
 		os.Exit(128 + int(syscall.SIGHUP))
 	}
 	signalSession(prog, l.mark, syscall.SIGHUP)
@@ -504,9 +509,10 @@ type sessionProg struct {
 	in   *os.File
 	outs []output
 	// term is the terminal of the program, which is in as well; nil
-	// without one. replica is the path of the end that the program has.
-	term    *os.File
-	replica string
+	// without one.
+	term *os.File
+	// cut is set at a hangup: the program gets no more input.
+	cut atomic.Bool
 	// pid is the program's, which leads its process group, and on a
 	// terminal its session. proc signals it only while it was not
 	// collected; lead keeps the rules of its terminal.
@@ -535,7 +541,6 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 		cmd.SysProcAttr = terminalAttr()
 		err = cmd.Start()
-		replica := slave.Name()
 		slave.Close()
 		if err != nil {
 			master.Close()
@@ -546,7 +551,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		// The program has its terminal once it started: the child of the
 		// fork takes it before it runs the program.
 		lead := &termLeader{t: terminal{dir: "/proc", sid: pid, tty: ttyOf("/proc", pid), self: os.Getpid()}}
-		return &sessionProg{in: master, term: master, replica: replica, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
+		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {
@@ -591,9 +596,29 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 // write gives the program input. A program that ended takes none, and
 // that is no error of the session.
 func (p *sessionProg) write(b []byte) {
-	if p != nil {
+	if p != nil && !p.cut.Load() {
 		p.in.Write(b)
 	}
+}
+
+// hasEnded says whether the program of the session ended.
+func (p *sessionProg) hasEnded() bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// cutInput ends the input of a program on a terminal at a hangup: what
+// comes later is dropped, and a write that waits for the terminal ends now.
+func (p *sessionProg) cutInput() {
+	p.cut.Store(true)
+	p.in.SetWriteDeadline(time.Now())
 }
 
 // endInput ends the input of a program without a terminal. A terminal has

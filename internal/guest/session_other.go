@@ -21,5 +21,3 @@ func openTerminal(TermSize) (master, slave *os.File, err error) {
 func terminalAttr() *syscall.SysProcAttr { return nil }
 
 func resizeTerminal(*os.File, TermSize) error { return errNoTerminal }
-
-func endTypedInput(*os.File, string) bool { return false }

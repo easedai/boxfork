@@ -245,7 +245,7 @@ func (l *termLeader) hangUp(leader *os.Process) {
 	if procs, err := procTable(t.dir); err == nil {
 		fg = foreground(procs, t)
 		l.mu.Lock()
-		l.held = heldAt(procs, t, fg)
+		l.held = heldAt(procs, t, append([]int{leader.Pid}, fg...))
 		l.mu.Unlock()
 	}
 	// Through the process, which knows when it was collected: its number is
