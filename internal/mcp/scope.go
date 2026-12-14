@@ -64,14 +64,6 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-// takes reports whether a tool has an argument of that name.
-func takes(tool, arg string) bool {
-	t, _ := tools.Find(tool)
-	props, _ := t.InputSchema["properties"].(map[string]any)
-	_, ok := props[arg]
-	return ok
-}
-
 // adopt takes a sandbox that carries the session's name as the session's.
 func (s *Session) adopt(sb sandbox.Sandbox, gpus int) {
 	s.mu.Lock()
@@ -152,7 +144,7 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 		return nil
 	}
 	// An id that is not a string is refused by the daemon for what it is.
-	if id := text(f["sandbox_id"]); id != "" && takes(tool, "sandbox_id") {
+	if id := text(f["sandbox_id"]); id != "" && tools.Takes(tool, "sandbox_id") {
 		mine, failure := s.owns(ctx, id)
 		if failure != nil {
 			return failure
@@ -163,7 +155,7 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 		}
 	}
 	for _, arg := range []string{"snapshot", "snapshot_id"} {
-		if id := text(f[arg]); id != "" && takes(tool, arg) {
+		if id := text(f[arg]); id != "" && tools.Takes(tool, arg) {
 			mine, failure := s.ownsSnapshot(ctx, id)
 			if failure != nil {
 				return failure
@@ -177,6 +169,27 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 	return nil
 }
 
+// daemonTools is the daemon's own list of tools. The daemon is asked until
+// it answers, and then no more.
+func (s *Session) daemonTools(ctx context.Context) ([]tools.Tool, error) {
+	s.mu.Lock()
+	defs := s.daemon
+	s.mu.Unlock()
+	if defs != nil {
+		return defs, nil
+	}
+	defs, err := s.Backend.Tools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.daemon == nil {
+		s.daemon = append([]tools.Tool{}, defs...)
+	}
+	return s.daemon, nil
+}
+
 // canMark reports whether the daemon keeps the metadata of a tool call, as
 // its list of tools says. It asks once. A daemon of 0.4.1 and earlier says
 // nothing of it, and refuses it.
@@ -187,7 +200,7 @@ func (s *Session) canMark(ctx context.Context) (bool, *tools.Result) {
 	if known != marksUnknown {
 		return known == marksKept, nil
 	}
-	defs, err := s.Backend.Tools(ctx)
+	defs, err := s.daemonTools(ctx)
 	if err != nil {
 		r := refused(err)
 		return false, &r

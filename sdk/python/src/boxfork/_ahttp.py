@@ -31,11 +31,11 @@ import urllib.request
 import weakref
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, lost_message, not_the_daemon,
-                   parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message,
-                   upgrade_head)
+from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, lost_message, newer_field,
+                   not_the_daemon, older_daemon, parse_head, port_opened, port_path, ports_need_no_proxy,
+                   redirect_refused, unreachable_message, upgrade_head)
 from ._http import is_local, settings, tls_context
-from .errors import BoxforkError, DaemonUnreachable
+from .errors import BoxforkError, DaemonUnreachable, from_response
 
 #: How many connections to one address one event loop keeps open at most.
 DEFAULT_MAX_CONNECTIONS = 100
@@ -353,9 +353,14 @@ class _Exchange:
                 raw = await res.read(1 << 20)
             except Cut:
                 raw = b""
-            raise api_error(res.status, res.reason, raw)
+            err = api_error(res.status, res.reason, raw)
         finally:
             self._release(res.done and res.keep)
+        field = newer_field(err)
+        if field:
+            # Asked once this connection is back in its pool.
+            err = from_response(err.status, err.code, older_daemon(err.message, field, await self._conn.info()))
+        raise err
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         res = self._res
@@ -460,6 +465,14 @@ class AsyncConnection:
     async def send(self, req: Request) -> Any:
         """Send a request of :mod:`._api` and return its JSON answer."""
         return await self.call(req.method, req.path, query=req.query, json_body=req.json_body)
+
+    async def info(self) -> Any:
+        """The answer of ``GET /v1/info``, or None if there is none. Only a
+        refusal of a field asks for it, for the version of the daemon."""
+        try:
+            return await self.call("GET", "/v1/info")
+        except (BoxforkError, ValueError):
+            return None
 
 
     async def open_port(self, sandbox_id: str, port: int) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:

@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,8 +75,13 @@ func TestATrustedSandboxOnADaemonOf041IsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := joinVia(t, apitest.Like041(d.Server.Handler()), d, dir, func(s *mcp.Session) { s.Name = "agent-1" })
+	// The agent is not offered the argument, and a model that gives it all
+	// the same is told why it is refused.
+	if args := arguments(a, "sandbox_create"); slices.Contains(args, "isolation") {
+		t.Fatalf("sandbox_create on a daemon of 0.4.1 offers %v", args)
+	}
 	text, isErr := a.tool("sandbox_create", obj{"isolation": "trusted"})
-	if !isErr || !strings.Contains(text, `unknown field "isolation"`) {
+	if !isErr || text != `Invalid arguments: unknown field "isolation". The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.` {
 		t.Fatalf("a trusted sandbox on a daemon of 0.4.1: (%v) %q", isErr, text)
 	}
 	if list := d.Manager.List(); len(list) != 0 {

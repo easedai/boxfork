@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -79,6 +80,8 @@ type Session struct {
 	long map[string]int
 	// marks is what the session knows of the daemon and the metadata.
 	marks marks
+	// daemon is the daemon's own list of tools, once it gave it.
+	daemon []tools.Tool
 }
 
 // marks is whether the tools of the daemon keep the metadata that puts the
@@ -396,6 +399,50 @@ func (s *Session) ownSandbox(ctx context.Context) (id, note string, failure *too
 	s.own = res.Created[0]
 	s.mu.Unlock()
 	return res.Created[0], fmt.Sprintf("Sandbox %s was started for this session and is used whenever sandbox_id is left out.", res.Created[0]), nil
+}
+
+// Offered is the list of tools to show the agent: the tools of this build,
+// each with only the arguments that the daemon's own definition of it has.
+// Thus an agent of a daemon of 0.4.1 is not offered isolation. Where the
+// daemon does not answer, or gives a tool no arguments of its own, the
+// definition of this build stays. A call with an argument that the daemon
+// does not have then gets a refusal with the version of the daemon.
+func (s *Session) Offered(ctx context.Context) []tools.Tool {
+	list := tools.List()
+	defs, err := s.daemonTools(ctx)
+	if err != nil {
+		return list
+	}
+	for i, t := range list {
+		for _, d := range defs {
+			if d.Name == t.Name {
+				list[i] = within(t, d)
+			}
+		}
+	}
+	return list
+}
+
+// within is the tool t with only the arguments that d, the daemon's
+// definition of the same tool, has. A required argument is in every release
+// of its tool, so only the properties change.
+func within(t, d tools.Tool) tools.Tool {
+	theirs, ok := d.InputSchema["properties"].(map[string]any)
+	if !ok {
+		return t
+	}
+	ours, _ := t.InputSchema["properties"].(map[string]any)
+	props := map[string]any{}
+	for name, p := range ours {
+		if _, has := theirs[name]; has {
+			props[name] = p
+		}
+	}
+	// A copy: the schema of the list of this build is shared.
+	schema := maps.Clone(t.InputSchema)
+	schema["properties"] = props
+	t.InputSchema = schema
+	return t
 }
 
 // Call carries out one tool call under the session's rules.

@@ -289,9 +289,21 @@ export class Connection {
       } catch {
         // not JSON: the status line is all there is to say
       }
+      // The SDK sends only fields that it knows, so a field that the daemon
+      // does not know is one of a later release.
+      const field = res.status === 400 ? unknownField(code, message) : undefined;
+      if (field !== undefined) message = olderDaemon(message, field, await this.info());
       throw fromResponse(res.status, code, message);
     }
     return res;
+  }
+
+  /**
+   * The answer of `GET /v1/info`, or undefined if there is none. Only a
+   * refusal of a field asks for it, for the version of the daemon.
+   */
+  async info(): Promise<unknown> {
+    return this.call("GET", "/v1/info").catch(() => undefined);
   }
 
   /** Sends a request and returns its JSON answer, or undefined if it has none. */
@@ -300,6 +312,27 @@ export class Connection {
     const text = await res.text();
     return (text.trim() ? JSON.parse(text) : undefined) as T;
   }
+}
+
+// The field that the daemon refused as one it does not know, at the end of
+// its message: 'invalid JSON body: unknown field "isolation"' for a body, and
+// 'Invalid arguments: unknown field "isolation"' for a tool call.
+const UNKNOWN_FIELD = /unknown field "([^"]+)"$/;
+
+/** The field that a refusal with `invalid_request` names as unknown to the daemon. */
+export function unknownField(code: unknown, message: unknown): string | undefined {
+  if (code !== "invalid_request" || typeof message !== "string") return undefined;
+  return UNKNOWN_FIELD.exec(message)?.[1];
+}
+
+/**
+ * The refusal of a field that this SDK has and the daemon does not have,
+ * with what `info`, the answer of `GET /v1/info`, gives of its version.
+ */
+export function olderDaemon(message: string, field: string, info: unknown): string {
+  const version = (info as { version?: unknown } | undefined)?.version;
+  const daemon = typeof version === "string" && version ? `The boxfork daemon is version ${version}, which` : "The boxfork daemon";
+  return `${message}. ${daemon} does not have "${field}". A newer daemon has it.`;
 }
 
 /**

@@ -2431,18 +2431,29 @@ class TestToolkitOnADaemonOf041(unittest.TestCase):
             s.delete()
 
     def test_a_trusted_sandbox_is_refused_there(self):
-        # A clear refusal, in the words of 0.4.1, and no sandbox of another
-        # level in place of the one asked for.
+        # A clear refusal, in the words of 0.4.1 with the version of the
+        # daemon, and no sandbox of another level in place of the one asked
+        # for. Each client says the same.
         at = {"url": self.url, "api_key": self.key}
-        for ask in (lambda: Sandbox.create(isolation="trusted", **at),
-                    lambda: Pool.create(size=1, isolation="trusted", **at)):
-            with self.assertRaises(APIError) as raised:
-                ask()
-            self.assertEqual((raised.exception.status, raised.exception.code), (400, "invalid_request"))
-            self.assertIn('unknown field "isolation"', str(raised.exception))
-        r = self.kit(session="agent-2").run_tool("sandbox_create", {"isolation": "trusted"})
+        newer = '. The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.'
+        for c in clients.CLIENTS.values():
+            for ask in (lambda: c.Sandbox.create(isolation="trusted", **at),
+                        lambda: c.Pool.create(size=1, isolation="trusted", **at)):
+                with self.assertRaises(APIError) as raised:
+                    ask()
+                self.assertEqual((raised.exception.status, raised.exception.code), (400, "invalid_request"), c.name)
+                self.assertEqual(str(raised.exception), 'invalid JSON body: unknown field "isolation"' + newer, c.name)
+                self.assertEqual(raised.exception.message, str(raised.exception), c.name)
+        kit = self.kit(session="agent-2")
+        # The model is not offered the argument; given all the same, it is
+        # refused with the reason. A misspelt argument is only refused.
+        create = next(d for d in kit.tools("raw") if d["name"] == "sandbox_create")
+        self.assertNotIn("isolation", create["input_schema"]["properties"])
+        r = kit.run_tool("sandbox_create", {"isolation": "trusted"})
         self.assertEqual((r.is_error, r.code), (True, "invalid_request"))
-        self.assertIn('unknown field "isolation"', r.text)
+        self.assertEqual(r.text, 'Invalid arguments: unknown field "isolation"' + newer)
+        r = kit.run_tool("sandbox_create", {"isolaton": "trusted"})
+        self.assertEqual((r.code, r.text), ("invalid_request", 'Invalid arguments: unknown field "isolaton"'))
         self.assertEqual(Sandbox.list(**at), [])
         self.assertEqual(Pool.list(**at), [])
         # The daemon does not say; the SDK says that it does not permit it.

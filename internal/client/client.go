@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -305,9 +306,32 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	}
 	if res.StatusCode >= 400 {
 		defer res.Body.Close()
-		return nil, answerErr(res)
+		e := answerErr(res)
+		// A client sends only fields that it knows, so a field that the
+		// daemon does not know is one of a later release.
+		if m := unknownField.FindStringSubmatch(e.Message); m != nil && e.Status == http.StatusBadRequest && e.Code == "invalid_request" {
+			e.Message = c.older(ctx, e.Message, m[1])
+		}
+		return nil, e
 	}
 	return res, nil
+}
+
+// unknownField finds the field that the daemon refused as one it does not
+// know, at the end of its message: "invalid JSON body: unknown field
+// "isolation"" for a body, and "Invalid arguments: unknown field
+// "isolation"" for a tool call.
+var unknownField = regexp.MustCompile(`unknown field "([^"]+)"$`)
+
+// older adds to the refusal of a field that this client has and the daemon
+// does not have that a newer daemon has it, with the version of the
+// daemon. Only such a refusal costs the question for the version.
+func (c *Client) older(ctx context.Context, message, field string) string {
+	daemon := "The boxfork daemon"
+	if info, err := c.Info(ctx); err == nil && info.Version != "" {
+		daemon += " is version " + info.Version + ", which"
+	}
+	return fmt.Sprintf("%s. %s does not have %q. A newer daemon has it.", message, daemon, field)
 }
 
 // answerErr reads the daemon's error body. An answer that is not one of
@@ -760,5 +784,13 @@ func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 		args = json.RawMessage("{}")
 	}
 	var out tools.Result
-	return out, c.call(ctx, "POST", "/v1/tools/"+url.PathEscape(name), nil, args, &out)
+	if err := c.call(ctx, "POST", "/v1/tools/"+url.PathEscape(name), nil, args, &out); err != nil {
+		return out, err
+	}
+	// An argument that the tool of this build has, and the daemon does not
+	// know, is one of a later release. Any other is a mistake of the model.
+	if m := unknownField.FindStringSubmatch(out.Text); m != nil && out.IsError && out.Code == tools.CodeInvalid && tools.Takes(name, m[1]) {
+		out.Text = c.older(ctx, out.Text, m[1])
+	}
+	return out, nil
 }

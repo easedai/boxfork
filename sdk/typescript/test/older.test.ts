@@ -55,19 +55,31 @@ test("a toolkit works on a daemon of 0.4.1 and keeps to its own", async () => {
 });
 
 test("a trusted sandbox is refused on a daemon of 0.4.1", async () => {
-  // A clear refusal, in the words of 0.4.1, and no sandbox of another level in place of the one
-  // asked for.
+  // A clear refusal, in the words of 0.4.1 with the version of the daemon, and no sandbox of
+  // another level in place of the one asked for.
   const at = { url: old.url, apiKey: old.key };
+  const newer = '. The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.';
   for (const ask of [() => Sandbox.create({ ...at, isolation: "trusted" }), () => Pool.create({ ...at, size: 1, isolation: "trusted" })]) {
     const refused = await ask().then(() => undefined, (e: unknown) => e);
     expect(refused).toBeInstanceOf(APIError);
     const e = refused as APIError;
-    expect([e.status, e.code, e.message.includes('unknown field "isolation"')]).toEqual([400, "invalid_request", true]);
+    expect([e.status, e.code, e.message]).toEqual([400, "invalid_request", 'invalid JSON body: unknown field "isolation"' + newer]);
   }
-  const k = new Toolkit({ ...at, session: "agent-2" });
-  const r = await k.runTool("sandbox_create", { isolation: "trusted" });
-  expect([r.isError, r.code, r.text.includes('unknown field "isolation"')]).toEqual([true, "invalid_request", true]);
-  await k.close();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const k = new Toolkit({ ...at, session: "agent-2" });
+    // The model is not offered the argument; given all the same, it is refused with the reason.
+    // A misspelt argument is only refused.
+    const create = (await k.tools("raw")).find((d) => d.name === "sandbox_create") as { input_schema: { properties: object } };
+    expect(Object.keys(create.input_schema.properties)).not.toContain("isolation");
+    const r = await k.runTool("sandbox_create", { isolation: "trusted" });
+    expect([r.isError, r.code, r.text]).toEqual([true, "invalid_request", 'Invalid arguments: unknown field "isolation"' + newer]);
+    const typo = await k.runTool("sandbox_create", { isolaton: "trusted" });
+    expect([typo.code, typo.text]).toEqual(["invalid_request", 'Invalid arguments: unknown field "isolaton"']);
+    await k.close();
+  } finally {
+    warn.mockRestore();
+  }
   expect(await Sandbox.list(at)).toEqual([]);
   expect(await Pool.list(at)).toEqual([]);
   // The daemon does not say; the SDK says that it does not permit it.

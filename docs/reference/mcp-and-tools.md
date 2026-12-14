@@ -41,13 +41,15 @@ flowchart LR
     AGENT["Agent"] -->|"MCP on stdin and stdout"| MCP["boxfork mcp: session rules"]
     PROG["Your program with a model"] -->|"Python calls"| KIT["Toolkit: session rules"]
     CODE["Your code"] -->|"HTTP, no session"| API
-    MCP -->|"POST /v1/tools/name"| API["Daemon: tools.Kit"]
+    MCP -->|"GET /v1/tools and POST /v1/tools/name"| API["Daemon: tools.Kit"]
     KIT -->|"GET /v1/tools and POST /v1/tools/name"| API
     API --> MGR["sandbox.Manager"]
 ```
 
-The MCP server takes the list of tools from its own program, not from the daemon.
-Thus `tools/list` works also when the daemon does not run.
+The MCP server takes the list of tools from its own program.
+For each tool, it gives only the arguments that `GET /v1/tools` of the daemon also gives.
+Thus the agent of a daemon of 0.4.1 or earlier does not see `isolation`.
+If the daemon does not answer, the MCP server gives the tools of its own program. Thus `tools/list` works also when the daemon does not run.
 The tool kit gets the list from `GET /v1/tools` of the daemon.
 [architecture.md](../architecture.md#the-clients) shows where these clients stand in the system.
 
@@ -99,6 +101,7 @@ Rules:
   An agent does not show what a server writes before the protocol starts. Claude Code 2.1.346 showed only `Connection closed` for a server that stopped at its start.
 - The same occurs for each other error in the settings of the client. Examples are an address that is not valid and a key file that the command cannot read.
 - The command does not connect to the daemon when it starts. If the daemon does not answer, each tool call gives an error result. `tools/list` still works.
+  The first `tools/list` asks the daemon for `GET /v1/tools`. After the daemon answers, the session does not ask again.
 - If no `--url` and no `BOXFORK_URL` give an address, the error of a missing key or of a daemon that does not answer says so. It names `BOXFORK_URL` as the variable to set for a daemon on a different machine.
 - A wrong API key shows at the first tool call. The result text then starts with `The boxfork daemon refused the call:`.
 
@@ -499,13 +502,18 @@ level=WARN msg="the daemon does not keep the name of a session on what the sessi
 The tool kits do the same. The Python tool kit writes the warning to the logger `boxfork.toolkit`, and the TypeScript tool kit writes it with `console.warn`.
 
 A daemon of 0.4.1 or earlier has no trusted level, and its `sandbox_create` shows no `isolation`.
-The session and the tool kits send `isolation` as the model gives it. That daemon then refuses the call, and makes no sandbox of a different level:
+Thus the session and the tool kits do not show `isolation` to the model.
+If the model sends `isolation` all the same, that daemon refuses the call, and makes no sandbox of a different level.
+The session and the tool kits add the version of the daemon to the refusal:
 
 ```text
-Invalid arguments: unknown field "isolation"
+Invalid arguments: unknown field "isolation". The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.
 ```
 
 The result has `is_error` and the code `invalid_request`.
+The version comes from `GET /v1/info`. The session and the tool kits ask for it only after such a refusal.
+The session adds the sentence for each argument of a tool of its own program. The tool kits add it for `isolation` of `sandbox_create`.
+An argument that no tool has, for example a name with a wrong letter, gets only the refusal of the daemon.
 
 The other direction also works. `boxfork mcp` of 0.4.1 or earlier, or a tool kit of that release, sends no `metadata` to a daemon of 0.4.2 or later.
 Such a session applies none of the rules of this section. Its agent sees and uses each sandbox of the daemon, also those of new sessions.
@@ -1295,7 +1303,7 @@ Differences between the two sessions:
 
 | Item | `boxfork mcp` | `Toolkit` |
 |---|---|---|
-| Source of the tool definitions | Its own program | `GET /v1/tools` of the daemon |
+| Source of the tool definitions | Its own program, with only the arguments that `GET /v1/tools` of the daemon also gives | `GET /v1/tools` of the daemon |
 | What the caller gets | `text` and `isError` | `text`, `data`, `is_error`, `code` and `call_id` |
 | An unknown tool | Error `-32602` of the protocol | A result with the code `unknown_tool`. The tool kit sends nothing to the daemon. |
 | End of the session | The input ends, a signal, or a failed write | `close()`, or the end of a `with` block |
@@ -1347,6 +1355,8 @@ stdout:
 - The snapshots that an agent makes stay after the session. A person must delete them, for example with `boxfork rmsnapshot`.
 - The MCP server sends only text to the agent. It does not send `data` or `code`.
 - The MCP server gives the tools of its own program, and the daemon does the calls. Use the same version of boxfork for both.
+  The MCP server does not show an argument that only a newer daemon has.
+- A refusal of an argument names the version that `GET /v1/info` gives. Through a control service, that is the version of the control service, not of the cluster.
 - If `boxfork mcp` gets `SIGKILL`, or the machine stops, the session cannot kill its sandboxes. They stay until their timeouts end.
 - A sandbox that the agent created with `timeout_seconds: 0` has no timeout. If the session cannot kill it, it stays until a person kills it.
 - If `--max-timeout` of the daemon is smaller than the idle time, the daemon refuses the session sandbox. Then each call without `sandbox_id` fails.

@@ -7,7 +7,7 @@
  * or knows about one.
  */
 import { BoxforkError, APIError, NotFound } from "./errors.js";
-import { Connection, type ConnectionOptions, sandboxPath, trimSlashes } from "./http.js";
+import { Connection, type ConnectionOptions, olderDaemon, sandboxPath, trimSlashes, unknownField } from "./http.js";
 
 /** The shapes tool definitions can be handed over in. */
 export type ToolFormat = "openai" | "openai-responses" | "anthropic" | "gemini" | "raw";
@@ -31,6 +31,15 @@ export interface ToolDefinition {
 
 /** The first release of the daemon whose tools keep the marks of a session. */
 const MARK_SINCE = "0.4.2";
+
+/**
+ * The arguments of the tools of this release that a daemon of 0.4.1 or
+ * earlier does not have. The toolkit offers the daemon's own definitions, so
+ * a model sees none of them there; if it gives one all the same, the refusal
+ * says that a newer daemon has it. Any other argument the daemon does not
+ * know is a mistake of the model.
+ */
+const NEWER_ARGUMENTS: Record<string, string[] | undefined> = { sandbox_create: ["isolation"] };
 
 /** The outcome of a tool call. */
 export class ToolResult {
@@ -475,8 +484,13 @@ export class Toolkit {
     return [copies, copies * each];
   }
 
-  private call(name: string, args: JSONObject): Promise<RawResult> {
-    return this.connection.call<RawResult>("POST", "/v1/tools/" + encodeURIComponent(name), undefined, args);
+  private async call(name: string, args: JSONObject): Promise<RawResult> {
+    const res = await this.connection.call<RawResult>("POST", "/v1/tools/" + encodeURIComponent(name), undefined, args);
+    const field = res.is_error ? unknownField(res.code, res.text) : undefined;
+    if (field !== undefined && NEWER_ARGUMENTS[name]?.includes(field)) {
+      return { ...res, text: olderDaemon(res.text!, field, await this.connection.info()) };
+    }
+    return res;
   }
 
   /** The longest a call of the named tool can take, in seconds; of any tool with no name. */
