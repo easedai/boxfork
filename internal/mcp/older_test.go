@@ -3,13 +3,19 @@ package mcp_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"boxfork/internal/apitest"
 	"boxfork/internal/mcp"
+	"boxfork/internal/tools"
 )
 
 // lockedBuffer is a log that a server goroutine writes and a test reads.
@@ -91,6 +97,101 @@ func TestASessionOnADaemonOf041(t *testing.T) {
 	}
 	if n := len(d.Manager.List()); n != 0 {
 		t.Fatalf("%d sandboxes left after a session with a name ended on a daemon of 0.4.1", n)
+	}
+}
+
+// arguments lists the arguments that tools/list offers for a tool, sorted.
+func arguments(a *agent, tool string) []string {
+	a.t.Helper()
+	for _, raw := range a.ask("tools/list", nil)["result"].(obj)["tools"].([]any) {
+		if def := raw.(obj); def["name"] == tool {
+			return slices.Sorted(maps.Keys(def["inputSchema"].(obj)["properties"].(obj)))
+		}
+	}
+	a.t.Fatalf("tools/list has no %s", tool)
+	return nil
+}
+
+// ownArguments lists the arguments of a tool of this build, sorted.
+func ownArguments(tool string) []string {
+	t, _ := tools.Find(tool)
+	return slices.Sorted(maps.Keys(t.InputSchema["properties"].(map[string]any)))
+}
+
+// The agent is offered the arguments that the daemon takes: on a daemon of
+// 0.4.1, sandbox_create without isolation, and each other tool as this
+// build has it. On a daemon of this build, everything.
+func TestAnAgentIsOfferedWhatTheDaemonTakes(t *testing.T) {
+	dir := t.TempDir()
+	d, err := apitest.New(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := joinVia(t, apitest.Like041(d.Server.Handler()), d, dir, nil)
+	now := join(t, d, dir, nil)
+	for _, tool := range tools.List() {
+		want := ownArguments(tool.Name)
+		if got := arguments(now, tool.Name); !slices.Equal(got, want) {
+			t.Errorf("%s on a daemon of this build offers %v, want %v", tool.Name, got, want)
+		}
+		if tool.Name == "sandbox_create" {
+			want = slices.DeleteFunc(want, func(arg string) bool { return arg == "isolation" })
+		}
+		if got := arguments(old, tool.Name); !slices.Equal(got, want) {
+			t.Errorf("%s on a daemon of 0.4.1 offers %v, want %v", tool.Name, got, want)
+		}
+	}
+	// One session does not change what another one offers.
+	if got := arguments(now, "sandbox_create"); !slices.Contains(got, "isolation") {
+		t.Fatalf("after a session of a daemon of 0.4.1, sandbox_create offers %v", got)
+	}
+	// What is offered works.
+	made(t, old.ok("sandbox_create", obj{"image": "ubuntu:24.04", "timeout_seconds": 60}))
+}
+
+// noSchemas answers as h does, but its list of tools gives no input schema:
+// a list that cannot say which arguments the daemon takes.
+func noSchemas(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/tools" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var list struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		json.Unmarshal(rec.Body.Bytes(), &list)
+		for _, def := range list.Tools {
+			delete(def, "input_schema")
+		}
+		json.NewEncoder(w).Encode(list)
+	})
+}
+
+// Where the list of the daemon cannot say what a tool takes, the agent is
+// offered the tool of this build. An argument that the daemon then refuses
+// is named with the version of the daemon, and a misspelt one is not.
+func TestWhereTheListCannotSayTheRefusalNamesTheVersion(t *testing.T) {
+	dir := t.TempDir()
+	d, err := apitest.NewWith(dir, apitest.Options{AllowTrusted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := joinVia(t, noSchemas(apitest.Like041(d.Server.Handler())), d, dir, nil)
+	if got, want := arguments(a, "sandbox_create"), ownArguments("sandbox_create"); !slices.Equal(got, want) {
+		t.Fatalf("sandbox_create offers %v, want %v", got, want)
+	}
+	text, isErr := a.tool("sandbox_create", obj{"isolation": "trusted"})
+	if !isErr || text != `Invalid arguments: unknown field "isolation". The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.` {
+		t.Fatalf("isolation: (%v) %q", isErr, text)
+	}
+	if text, isErr := a.tool("sandbox_create", obj{"isolaton": "trusted"}); !isErr || text != `Invalid arguments: unknown field "isolaton"` {
+		t.Fatalf("a misspelt argument: (%v) %q", isErr, text)
+	}
+	if n := len(d.Manager.List()); n != 0 {
+		t.Fatalf("%d sandboxes after the refusals", n)
 	}
 }
 

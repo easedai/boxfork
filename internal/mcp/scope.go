@@ -169,6 +169,27 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 	return nil
 }
 
+// daemonTools is the daemon's own list of tools. The daemon is asked until
+// it answers, and then no more.
+func (s *Session) daemonTools(ctx context.Context) ([]tools.Tool, error) {
+	s.mu.Lock()
+	defs := s.daemon
+	s.mu.Unlock()
+	if defs != nil {
+		return defs, nil
+	}
+	defs, err := s.Backend.Tools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.daemon == nil {
+		s.daemon = append([]tools.Tool{}, defs...)
+	}
+	return s.daemon, nil
+}
+
 // canMark reports whether the daemon keeps the metadata of a tool call, as
 // its list of tools says. It asks once. A daemon of 0.4.1 and earlier says
 // nothing of it, and refuses it.
@@ -179,7 +200,7 @@ func (s *Session) canMark(ctx context.Context) (bool, *tools.Result) {
 	if known != marksUnknown {
 		return known == marksKept, nil
 	}
-	defs, err := s.Backend.Tools(ctx)
+	defs, err := s.daemonTools(ctx)
 	if err != nil {
 		r := refused(err)
 		return false, &r
