@@ -270,9 +270,11 @@ func stateOf(pid int) byte {
 }
 
 // On Kubernetes the helper holds the far end of the terminal. When its
-// engine goes away, a program in raw mode that ignores SIGHUP gets no byte
-// that the person did not type: the helper types nothing into such a
-// terminal. It gave such a program Ctrl-U and Ctrl-D as keys.
+// engine goes away, a program in raw mode that ignores SIGHUP and reads its
+// terminal gets no byte that the person did not type: the helper gave such
+// a program Ctrl-U and Ctrl-D as keys. Linux ends a read that waits when the
+// far end closes; that it ends under gVisor too, shell.sh proves on
+// Kubernetes.
 func TestARawReaderGetsNoByteWhenTheEngineGoesAway(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	d := startSession(t, SessionSpec{
@@ -292,13 +294,14 @@ func TestARawReaderGetsNoByteWhenTheEngineGoesAway(t *testing.T) {
 // when the session ends, also on a terminal without a line kill character,
 // as the terminal of gVisor is: the helper drops it, as a hangup of Linux
 // does. A program in canonical mode that ignores SIGHUP then reads the end
-// of its input before the helper ends. On gVisor, Ctrl-U of the helper did
-// not drop the line, and Ctrl-D gave the program "partial-two" and 0x15.
+// of its input while the terminal is still there. On gVisor, Ctrl-U of the
+// helper did not drop the line, and Ctrl-D gave the program "partial-two"
+// and 0x15.
 func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testing.T) {
 	dir := t.TempDir()
 	file, log := filepath.Join(dir, "file"), filepath.Join(dir, "log")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; cat >` + file + `; echo "ended:$?" >>` + log},
+		Argv: []string{"sh", "-c", `trap '' HUP; stty kill undef; echo up >` + log + `; cat >` + file + `; s=$?; if echo bye; then w=wrote; else w=failed; fi; echo "ended:$s $w" >>` + log},
 		Env:  map[string]string{SessionMark: TermMark + "unsent"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
@@ -309,10 +312,8 @@ func TestALineThatWasNotSentDoesNotReachTheProgramWhenTheEngineGoesAway(t *testi
 	time.Sleep(200 * time.Millisecond)
 	d.in.Close()
 	d.waitEnd(sessionEndWait)
-	// The read ended before the helper did: the helper ends the terminal
-	// only after its program.
-	if got, _ := os.ReadFile(log); !strings.Contains(string(got), "ended:0") {
-		t.Fatalf("the log of the program holds %q when the helper ended, want the end of cat", got)
+	if got := waitFor(t, log, "ended:", 5*time.Second); !strings.Contains(got, "ended:0 wrote") {
+		t.Fatalf("the log of the program holds %q, want the end of cat while the terminal is there", got)
 	}
 	if got, _ := os.ReadFile(file); string(got) != "line one\n" {
 		t.Fatalf("cat wrote %q, want only the line that was sent", got)

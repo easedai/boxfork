@@ -33,14 +33,10 @@ func openPTY() (master, slave *os.File, err error) {
 	return master, slave, nil
 }
 
-// The requests of Linux for the attributes of a terminal and for a drop of
-// what it holds, the same on amd64 and arm64. The syscall package lacks
-// TCFLSH on amd64.
+// The requests of Linux for the attributes of a terminal: get them, and set
+// them once the terminal dropped what it holds for its reader. They are the
+// same on amd64 and arm64.
 const (
-	getAttr = 0x5401 // TCGETS
-	tcflsh  = 0x540b
+	getAttr     = 0x5401 // TCGETS
+	setAttrDrop = 0x5404 // TCSETSF
 )
-
-// dropInput drops what a terminal holds for the program that reads it:
-// TCFLSH with TCIFLUSH, which is 0.
-func dropInput(fd uintptr) error { return ioctl(fd, tcflsh, nil) }

@@ -5,6 +5,7 @@ package guest
 import (
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -63,13 +64,18 @@ func ioctl(fd, req uintptr, arg unsafe.Pointer) error {
 }
 
 // endTypedInput gives a program that still reads its terminal the end of
-// its input, as Linux gives it when the far end of the terminal closes. It
-// drops what waits in the terminal for the program, as a hangup of Linux
-// drops it: a line that the person typed and did not send never reaches the
-// program. Then, in canonical mode, it types the end-of-file character of
-// the terminal on the empty line, which ends the read. A program in raw
-// mode gets no byte. The terminal of gVisor has no line kill character, so
-// the drop is a request of the end that the program has, TCFLSH on Linux.
+// its input, as Linux gives it when the far end of the terminal closes, and
+// no byte that the person did not send. The terminal of gVisor ends no read
+// when its far end closes, and it has no line kill character.
+//
+// It sets the terminal to canonical mode and drops what the terminal holds
+// for the program in one request, TCSETSF on Linux: a line that the person
+// typed and did not send is gone, as a hangup of Linux drops it. Then it
+// types the end-of-file character, which a read in canonical mode gives as
+// the end, also in a program that set raw mode: no byte reaches it. It
+// types the character a second time, for readline, which takes the first
+// end on a line that holds characters as Ctrl-D. The two are two writes:
+// gVisor does not wake a read for the second of two in one write.
 func endTypedInput(master *os.File, replica string) {
 	if replica == "" {
 		return
@@ -83,13 +89,20 @@ func endTypedInput(master *os.File, replica string) {
 	if control(r, func(fd uintptr) error { return ioctl(fd, getAttr, unsafe.Pointer(&tio)) }) != nil {
 		return
 	}
-	if control(r, dropInput) != nil {
+	tio.Lflag |= syscall.ICANON
+	if tio.Cc[syscall.VEOF] == 0 {
+		tio.Cc[syscall.VEOF] = 4
+	}
+	if control(r, func(fd uintptr) error { return ioctl(fd, setAttrDrop, unsafe.Pointer(&tio)) }) != nil {
 		// Nothing is typed into a terminal that still holds what the
 		// person did not send.
 		return
 	}
-	if tio.Lflag&syscall.ICANON == 0 || tio.Cc[syscall.VEOF] == 0 {
-		return
-	}
-	master.Write([]byte{tio.Cc[syscall.VEOF]})
+	eof := []byte{tio.Cc[syscall.VEOF]}
+	master.Write(eof)
+	time.Sleep(eofGap)
+	master.Write(eof)
 }
+
+// eofGap is the time between the two end-of-file characters.
+const eofGap = 100 * time.Millisecond
