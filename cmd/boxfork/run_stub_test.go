@@ -299,7 +299,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		again := slices.Contains(s.killed, id)
 		s.killed = append(s.killed, id)
 		s.mu.Unlock()
-		if again {
+		if again || s.vanished {
 			api.WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 			return
 		}

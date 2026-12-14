@@ -298,6 +298,48 @@ func TestASignalWhileTheSandboxOfTheSetupGoesLetsTheRemovalFinish(t *testing.T) 
 	}
 }
 
+// A sandbox that the daemon does not know is gone, which is what the removal
+// asks for. The clean-up of a run whose setup failed in such a sandbox said
+// that the sandbox could not be removed and was left to expire.
+func TestTheCleanUpOfARunTakesASandboxThatIsGoneAsRemoved(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.vanished = true
+		s.setupExit = 1
+	})
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d after a setup that failed, want 1:\n%s", o.status, o.stderr)
+	}
+	if made, killed := s.ids(), s.kills(); !reflect.DeepEqual(killed, made) {
+		t.Errorf("the run made %v and asked to remove %v, want each one time", made, killed)
+	}
+	for _, not := range []string{"could not be removed", "left to expire"} {
+		if strings.Contains(o.stderr, not) {
+			t.Errorf("the run says %q of a sandbox that is gone:\n%s", not, o.stderr)
+		}
+	}
+}
+
+// The sandbox of the setup of a run --no-network that the daemon does not
+// know is gone as well, so the run goes on to the program. It stopped with
+// the message that the sandbox of the setup could not be removed.
+func TestRunWithoutTheNetworkGoesOnWhenTheSandboxOfTheSetupIsGone(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.vanished = true })
+	o := c.run("run", "--no-network", "--no-copy", "--image", "python:3.12", "--setup", "pip install the-tool", "--", "the-tool")
+	if o.status != 0 || strings.Contains(o.stderr, "removing the sandbox") {
+		t.Fatalf("status %d, want the 0 of the program:\n%s", o.status, o.stderr)
+	}
+	var sessionIn []string
+	for _, r := range s.all() {
+		if strings.HasSuffix(r.path, "/shell") {
+			sessionIn = append(sessionIn, r.path)
+		}
+	}
+	if !reflect.DeepEqual(sessionIn, []string{"/v1/sandboxes/sbx_stub1/shell"}) {
+		t.Errorf("the sessions were %v, want the program in sbx_stub1", sessionIn)
+	}
+}
+
 // The tests below are of a daemon of the process isolation mode. A sandbox
 // there is a folder and a user of its own, and it runs the programs of the
 // container the daemon runs in. They use the stub, whose sandboxes report

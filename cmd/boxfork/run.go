@@ -701,7 +701,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if !keepSandbox {
-			if err := c.Kill(away, sb.ID); err != nil {
+			// A sandbox that the daemon does not know is gone, which is what
+			// the removal asks for: its timeout passed during the setup, for
+			// example.
+			if err := c.Kill(away, sb.ID); err != nil && !client.IsNotFound(err) {
 				fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %s\n", sb.ID, fromSandbox(err))
 			}
 		}
@@ -754,11 +757,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// The daemon finishes a removal that it started also when the
 			// client goes away (kill in internal/api/server.go), so a signal
 			// must not make the run give up on the answer and then say that
-			// the sandbox stays: the call keeps a context of its own.
+			// the sandbox stays: the call keeps a context of its own. A
+			// sandbox that the daemon does not know is gone as well.
 			away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			err := c.Kill(away, sb.ID)
 			cancel()
-			if err != nil {
+			if err != nil && !client.IsNotFound(err) {
 				return fmt.Errorf("removing the sandbox %s of the setup: %s", sb.ID, fromSandbox(err))
 			}
 			create.Image, create.Snapshot, create.Network = "", snap.ID, &off
