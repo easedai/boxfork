@@ -259,6 +259,13 @@ These changes of this release change what a script or a client gets. Each item g
 - A count of 1 takes the singular noun, for example `at most 1 sandbox` and `1 file`.
 - `boxfork mcp` offers each tool with only the arguments that `GET /v1/tools` of the daemon gives. On a daemon of 0.4.1 or earlier, `sandbox_create` has no `isolation`.
   The CLI, the SDKs, `boxfork mcp` and the tool kits add the version of the daemon to the refusal of a field of a newer release: `The boxfork daemon is version 0.4.1, which does not have "isolation". A newer daemon has it.`
+- A daemon that is killed while it opens a terminal session or a port bridge leaves no program of it in the sandbox.
+  The engine starts the program once it answers the start, also when the daemon is gone before it reads that answer.
+  The daemon now puts the mark of the session in its state file before it asks the engine.
+  So its next start sends the hangup to that program too.
+  Before, such a program ran until the timeout of the sandbox.
+- A control service gives a free connection of a cluster to the ordinary call that waits first, before any port bridge or terminal session.
+  The sessions then get theirs in the order they came. Before, each waiter raced for each connection that arrived.
 - The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).
   The `fetch` of Node and of Bun stopped a request that got no byte for 300 seconds. So a command that printed nothing for 5 minutes failed, and the daemon stopped it.
   This was so with a stream and without one, in the tool kit and in `runSteps`.
