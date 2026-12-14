@@ -5,7 +5,6 @@ package process
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -620,12 +619,15 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 	// foreground gets SIGHUP when the program ends. A kill of the program
 	// at the close took the shell before it could pass the signal on.
 	r.hangsUp = true
-	out := &ttyOut{master: master}
+	// The output ends with the program, and not when the last process that
+	// holds the terminal lets go of it: a job that the program left in the
+	// background holds the terminal, and a session ends with its program, as
+	// on Docker and on Kubernetes. What the terminal held at that end all
+	// reaches the client, at the speed of the client.
+	out := guest.NewEndingReader(master)
 	go func() {
-		// The end of the program ends the output once it is read: see
-		// ttyOut.
 		<-r.done
-		out.end()
+		out.End()
 	}()
 	return &engine.ExecStream{
 		Stdin: master, Stdout: out,
@@ -637,92 +639,6 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 		Wait:   r.wait,
 		Closer: r,
 	}, nil
-}
-
-// ttyDrain is how long the output of a program on a terminal that ended
-// stays open while nothing comes, and ttyBound how long it stays open after
-// that end at most, beyond what the terminal held at the end.
-const (
-	ttyDrain = 300 * time.Millisecond
-	ttyBound = time.Second
-)
-
-// ttyOut is what a program on a terminal writes. It ends once the program
-// ended, and not when the last process that holds the terminal lets go of
-// it: a job that the program left in the background holds the terminal, and
-// a session ends with its program, as on Docker and on Kubernetes. A shell
-// that exited with a job in the background left the client waiting for that
-// job, and a job that wrote each 300 ms left it waiting for good.
-//
-// What the terminal held for the reader when the program ended is read in
-// any case, also by a reader that comes back late. After that the output
-// ends once nothing came for ttyDrain, or ttyBound after the end.
-type ttyOut struct {
-	master *os.File
-
-	mu    sync.Mutex
-	ended bool
-	endAt time.Time
-	// owed is what the terminal held for the reader at the end and the
-	// reader did not take yet.
-	owed int
-}
-
-// end notes that the program ended.
-func (t *ttyOut) end() {
-	t.mu.Lock()
-	t.ended, t.endAt, t.owed = true, time.Now(), inQueue(t.master)
-	t.mu.Unlock()
-	// A read that waits now gets the deadline of an ended program.
-	t.master.SetReadDeadline(time.Now().Add(ttyDrain))
-}
-
-func (t *ttyOut) Read(p []byte) (int, error) {
-	for {
-		t.mu.Lock()
-		ended, endAt, owed := t.ended, t.endAt, t.owed
-		t.mu.Unlock()
-		if ended {
-			if owed <= 0 && time.Since(endAt) >= ttyBound {
-				return 0, io.EOF
-			}
-			// A fresh deadline for each read: a reader that came back late
-			// still gets what waited for it.
-			deadline := time.Now().Add(ttyDrain)
-			if bound := endAt.Add(ttyBound); owed <= 0 && bound.Before(deadline) {
-				deadline = bound
-			}
-			t.master.SetReadDeadline(deadline)
-		}
-		n, err := t.master.Read(p)
-		if ended {
-			t.mu.Lock()
-			if n > 0 {
-				t.owed -= n
-			} else {
-				t.owed = 0
-			}
-			t.mu.Unlock()
-		}
-		if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-			return n, err
-		}
-		if ended && (owed <= 0 || time.Since(endAt) >= ttyBound) {
-			return 0, io.EOF
-		}
-		// The program ended while this read waited: read again, with the
-		// deadline of an ended program.
-	}
-}
-
-// inQueue is how many bytes the terminal holds for the reader of its end
-// now, 0 where it cannot say.
-func inQueue(f *os.File) int {
-	var n int32
-	if ioctlOn(f, syscall.TIOCINQ, unsafe.Pointer(&n)) != nil {
-		return 0
-	}
-	return int(n)
 }
 
 // openPTY makes a terminal and returns the end the daemon holds and the

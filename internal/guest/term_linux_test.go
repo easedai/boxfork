@@ -1,7 +1,9 @@
 package guest
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -312,10 +314,80 @@ while [ ! -e ` + up + ` ]; do sleep 0.05; done; exit 3`},
 		})
 		job := pidIn(t, pid)
 		t.Cleanup(func() { syscall.Kill(job, syscall.SIGKILL) })
-		if code := exitWithin(t, d, drainGrace+drainBound+3*time.Second); code != 3 {
+		if code := exitWithin(t, d, EndWait+3*time.Second); code != 3 {
 			t.Fatalf("the session ended with %d, want the status of its program, 3 (terminal %v)", code, term != nil)
 		}
 		d.send(FrameExitRead, nil)
 		d.waitEnd(5 * time.Second)
+	}
+}
+
+// numbered is the program of the tests of a slow reader: lines numbered from
+// 0 to n-1, then LAST-LINE, and the status 5. More than the terminal, the
+// helper and the pipe to the reader hold, so the program ends while a part
+// of its output still waits in the terminal.
+func numbered(n int, end string) string {
+	return `awk 'BEGIN { for (i = 0; i < ` + strconv.Itoa(n) + `; i++) printf "%08d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", i; print "LAST-LINE" }'; : >` + end + `; exit 5`
+}
+
+// lost says which of the lines of numbered the reader did not get.
+func lost(out string, n int) string {
+	got := map[int]bool{}
+	for _, l := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if len(l) > 9 && l[8] == ' ' {
+			if i, err := strconv.Atoi(l[:8]); err == nil {
+				got[i] = true
+			}
+		}
+	}
+	missing := 0
+	for i := 0; i < n; i++ {
+		if !got[i] {
+			missing++
+		}
+	}
+	if missing == 0 && strings.Contains(out, "LAST-LINE") {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d lines missing, LAST-LINE %v", missing, n, strings.Contains(out, "LAST-LINE"))
+}
+
+// A reader that is slow when the program ends gets all that the program
+// wrote, also what the terminal still held at that end. TIOCINQ gave 4095 of
+// the 20480 bytes that a terminal of Linux holds, and the output ended 1
+// second after the program with the rest still in the terminal.
+func TestASlowReaderGetsAllThatTheProgramOfATerminalWrote(t *testing.T) {
+	const n = 4000
+	end := filepath.Join(t.TempDir(), "end")
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", numbered(n, end)}, Term: &TermSize{Cols: 200, Rows: 50}})
+	var out bytes.Buffer
+	code := -1
+	paused := false
+	for code < 0 {
+		if !paused {
+			if _, err := os.Stat(end); err == nil {
+				// The program ended: the reader takes a pause, as a client on
+				// a slow link does.
+				time.Sleep(2 * time.Second)
+				paused = true
+			} else {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		typ, p, err := ReadFrame(d.out)
+		if err != nil {
+			t.Fatalf("reading a frame: %v, after %d bytes", err, out.Len())
+		}
+		switch typ {
+		case FrameStdout, FrameStderr:
+			out.Write(p)
+		case FrameExit:
+			var x Exit
+			json.Unmarshal(p, &x)
+			code = x.ExitCode
+		}
+	}
+	if miss := lost(out.String(), n); miss != "" || code != 5 {
+		t.Fatalf("the reader got %d bytes and the status %d: %s; want each line and 5", out.Len(), code, miss)
 	}
 }

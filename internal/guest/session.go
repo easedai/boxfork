@@ -602,24 +602,17 @@ func (p *sessionProg) close() { p.in.Close() }
 // pump copies one output of the program of a session.
 type pump struct {
 	r    *os.File
+	out  *EndingReader
 	done chan struct{}
-	// idleSince is when the pump last began to wait in a read, in
-	// nanoseconds of the clock; 0 while it moves bytes. A read waits only
-	// on an empty pipe. got counts the bytes it read.
-	idleSince atomic.Int64
-	got       atomic.Int64
 }
 
 func newPump(r *os.File, w io.Writer) *pump {
-	p := &pump{r: r, done: make(chan struct{})}
+	p := &pump{r: r, out: NewEndingReader(r), done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
 		buf := make([]byte, MaxSessionFrame)
 		for {
-			p.idleSince.Store(time.Now().UnixNano())
-			n, err := r.Read(buf)
-			p.idleSince.Store(0)
-			p.got.Add(int64(n))
+			n, err := p.out.Read(buf)
 			if n > 0 {
 				if _, werr := w.Write(buf[:n]); werr != nil {
 					return
@@ -633,36 +626,15 @@ func newPump(r *os.File, w io.Writer) *pump {
 	return p
 }
 
-// finish waits for the output to end, or to sit idle for drainGrace, and
-// then lets go of it. The exec of Kubernetes ends only when the last
-// process that holds its output closes it, and a job that the program left
-// in the background holds the output of the program: a session waits for
-// the program, not for that job. An output that still holds bytes for a
-// reader that is slow is not idle: what the program wrote all reaches the
-// reader.
-//
-// The caller calls it when the program ended. What the output held then is
-// read in any case; after that, drainBound from the call ends the wait also
-// for a job that writes all the time.
+// finish ends the output once what it held when the program ended reached
+// the daemon, and then lets go of it. The exec of Kubernetes ends only when
+// the last process that holds its output closes it, and a job that the
+// program left in the background holds the output of the program: a session
+// waits for the program, not for that job. The caller calls it when the
+// program ended. The wait for the daemon has no bound: a reader that is slow
+// gets what the program wrote, and a daemon that went away ends the write.
 func (p *pump) finish() {
-	start := time.Now()
-	owed := p.got.Load() + int64(queued(p.r))
-	tick := time.NewTicker(drainGrace / 6)
-	defer tick.Stop()
-	for {
-		select {
-		case <-p.done:
-			return
-		case <-tick.C:
-		}
-		if p.got.Load() < owed {
-			continue
-		}
-		since := p.idleSince.Load()
-		if (since != 0 && time.Since(time.Unix(0, since)) >= drainGrace) || time.Since(start) >= drainBound {
-			p.r.Close()
-			<-p.done
-			return
-		}
-	}
+	p.out.End()
+	<-p.done
+	p.r.Close()
 }
