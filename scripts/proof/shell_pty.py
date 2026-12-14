@@ -631,6 +631,74 @@ def check_writer(sandbox):
         s.close()
 
 
+def check_unsent(sandbox, how):
+    """Keys that a person typed and did not send, and then the client goes away.
+
+    how "bash": rm -rf $HOME/unsent-x at the prompt of bash. how "dash": the
+    same at the prompt of dash -i, which ignores SIGHUP. how "cat": cat that
+    ignores SIGHUP gets "line one" with Enter, then "partial-two". how "raw":
+    a program in raw mode that ignores SIGHUP waits for a byte. On Linux
+    nothing that was not sent runs or reaches the program: shell.sh reads
+    that unsent-x is there, that unsent-cat holds the sent line alone, and
+    that unsent-raw got no byte.
+    """
+    in_sandbox(sandbox, "mkdir -p $HOME/unsent-x; rm -f $HOME/unsent-cat $HOME/unsent-raw")
+    if how == "bash":
+        s = Session([sandbox], 80, 24)
+        s.read_until(PROMPT)
+        keys = "rm -rf $HOME/unsent-x"
+    elif how == "dash":
+        s = Session([sandbox, "--", "dash", "-i"], 80, 24)
+        s.line("trap '' HUP; " + marked("UNSENT", "dash"))
+        read_marked(s, "UNSENT")
+        keys = "rm -rf $HOME/unsent-x"
+    elif how == "cat":
+        s = Session([sandbox, "--", "sh", "-c", "trap '' HUP; echo READY-$((3+4)); exec cat >$HOME/unsent-cat"], 80, 24)
+        s.read_until("READY-7")
+        s.send("line one\r")
+        end_at = time.monotonic() + WAIT
+        while "line one" not in in_sandbox(sandbox, "cat $HOME/unsent-cat"):
+            if time.monotonic() > end_at:
+                raise TimeoutError("cat did not write the line that was sent")
+            time.sleep(0.2)
+        keys = "partial-two"
+    else:
+        s = Session([sandbox, "--", "sh", "-c", "trap '' HUP; stty raw -echo; echo READY-$((3+4)); "
+                     "dd bs=1 count=1 2>/dev/null | od -An -c >$HOME/unsent-raw; echo end >>$HOME/unsent-raw"], 80, 24)
+        s.read_until("READY-7")
+        keys = ""
+    try:
+        s.send(keys)
+        time.sleep(1)
+        s.proc.kill()
+        s.proc.wait()
+        out("status", "killed")
+    finally:
+        s.close()
+
+
+def check_stopped_sibling(sandbox):
+    """Ctrl-Z when a process of the group of the program is stopped already.
+
+    The program runs sleep 6191 in its own group, and somebody stops it with
+    SIGSTOP. Ctrl-Z then: on Linux the stop does not stop a program that no
+    shell can continue, and sleep 6191 stays stopped. shell.sh reads the
+    state of sleep 6191 after Ctrl-Z, and that the program ran to its end.
+    """
+    s = Session([sandbox, "--", "sh", "-c", "sleep 6191 & echo $! >$HOME/stopped-sibling; sleep 4; echo DONE-$((1+1))"], 80, 24)
+    try:
+        until_runs(sandbox, ["sleep 6191 "])
+        in_sandbox(sandbox, "kill -STOP $(cat $HOME/stopped-sibling)")
+        time.sleep(0.5)
+        s.send("\x1a")
+        time.sleep(1.5)
+        out("state", in_sandbox(sandbox, "sed 's/.*) //' /proc/$(cat $HOME/stopped-sibling)/stat | cut -c1").strip())
+        out("status", s.wait(20))
+        out("done", "yes" if "DONE-2" in s.seen else "no")
+    finally:
+        s.close()
+
+
 CHECKS = {
     "nested_sh": lambda sb: check_nested(sb, "sh"),
     "nested_su": lambda sb: check_nested(sb, "su"),
@@ -638,6 +706,11 @@ CHECKS = {
     "ctrlz_program": check_ctrlz_program,
     "ctrlz_shell": check_ctrlz_shell,
     "writer": check_writer,
+    "unsent_bash": lambda sb: check_unsent(sb, "bash"),
+    "unsent_dash": lambda sb: check_unsent(sb, "dash"),
+    "unsent_cat": lambda sb: check_unsent(sb, "cat"),
+    "unsent_raw": lambda sb: check_unsent(sb, "raw"),
+    "stopped_sibling": check_stopped_sibling,
     "jobs_exit": lambda sb: check_jobs(sb, "exit"),
     "jobs_gone": lambda sb: check_jobs(sb, "gone"),
     "jobs_shellkill": lambda sb: check_jobs(sb, "shellkill"),

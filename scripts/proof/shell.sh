@@ -185,6 +185,11 @@ ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
 # SIGHUP and its leader stayed for good; Ctrl-Z stopped a program that is
 # not a shell for good; and in the process isolation mode a job that wrote
 # all the time kept the client of a shell that exited.
+#
+# A second review found more: a client that read slowly as the program
+# ended lost the last lines in the process isolation mode; on Kubernetes a
+# line that the person did not send reached the program; and under gVisor
+# Ctrl-Z continued a process that SIGSTOP stopped on purpose.
 terminal_rules() {
 	tr_sb="$(bx create --timeout 15m)"
 	# tr_runs <command line>: whether a process of the sandbox has it, as
@@ -200,7 +205,7 @@ terminal_rules() {
 			! grep -q -- "$1" "$T/tr_list"
 	}
 	tr_clean() {
-		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do case "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" in "sleep 61"??" "|"bash -i "|"bash "|hupless-6151*|writer-6170*) kill -9 "${d#/proc/}";; esac; done' >/dev/null 2>&1
+		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do case "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" in "sleep 61"??" "|"bash -i "|"bash "|"dash -i "|"cat "|hupless-6151*|writer-6170*) kill -CONT "${d#/proc/}"; kill -9 "${d#/proc/}";; esac; done' >/dev/null 2>&1
 	}
 	if pty jobs_exit "$tr_sb"; then
 		same "a shell on a terminal that exits ends its session (status 0)" "$(ptyfield status)" 0
@@ -290,6 +295,58 @@ terminal_rules() {
 		bad "a shell with a job that writes all the time could not exit"
 	fi
 	tr_clean
+	# Keys that the person typed and did not send never run and never reach
+	# the program, on any engine. On Kubernetes the terminal of gVisor has no
+	# line kill character, and the helper gave such keys to the program.
+	if pty unsent_bash "$tr_sb"; then
+		sleep 3
+		check "a command that was typed into bash and not sent does not run" bx exec "$tr_sb" 'test -d $HOME/unsent-x'
+	else
+		bad "keys typed into bash could not lose their client"
+	fi
+	tr_clean
+	if pty unsent_dash "$tr_sb"; then
+		sleep 12
+		check "a command typed into dash that ignores SIGHUP, and not sent, does not run" bx exec "$tr_sb" 'test -d $HOME/unsent-x'
+	else
+		bad "keys typed into dash could not lose their client"
+	fi
+	if pty unsent_cat "$tr_sb"; then
+		sleep 12
+		same "cat that ignores SIGHUP wrote the line that was sent and no other byte" \
+			"$(bx exec "$tr_sb" 'od -An -c $HOME/unsent-cat' | tr -s ' \n' ' ')" " l i n e o n e \\n "
+	else
+		bad "keys typed into cat could not lose their client"
+	fi
+	if pty unsent_raw "$tr_sb"; then
+		sleep 12
+		same "a program in raw mode that ignores SIGHUP gets no byte that was not typed" \
+			"$(bx exec "$tr_sb" 'cat $HOME/unsent-raw' | tr -d ' \n')" end
+	else
+		bad "a program in raw mode could not lose its client"
+	fi
+	if pty stopped_sibling "$tr_sb"; then
+		same "Ctrl-Z leaves stopped a process that SIGSTOP stopped before" "$(ptyfield state)" T
+		same "and the program runs to its end (status 0)" "$(ptyfield status)" 0
+		same "and it printed its last line" "$(ptyfield done)" yes
+	else
+		bad "Ctrl-Z with a process that SIGSTOP stopped before"
+	fi
+	tr_clean
+	# What the program wrote reaches a client that reads slowly as the
+	# program ends, with the status. In the process mode the output ended 1
+	# second after the program, and a client that read 8 KB a second lost the
+	# last lines.
+	if $PY "$HERE/slow_reader.py" "$tr_sb" rate 100000 8000 >"$T/slow" 2>"$T/slow.err"; then
+		has "a client that reads 8 KB a second gets each line that the program wrote ($(cat "$T/slow"))" "$(cat "$T/slow")" "lost=0 last_line=yes exit=5"
+	else
+		bad "a slow client could not read a session: $(cat "$T/slow.err")"
+	fi
+	if $PY "$HERE/slow_reader.py" "$tr_sb" pause 400000 5 >"$T/slow" 2>"$T/slow.err"; then
+		has "a client that pauses 5 s at the end gets each line ($(cat "$T/slow"))" "$(cat "$T/slow")" "lost=0 last_line=yes exit=5"
+	else
+		bad "a client that pauses could not read a session: $(cat "$T/slow.err")"
+	fi
 	bx kill "$tr_sb" >/dev/null
 }
 
