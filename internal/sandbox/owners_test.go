@@ -274,6 +274,30 @@ func TestACopyOfADataFolderLeavesTheVolumesOfTheOriginal(t *testing.T) {
 	}
 }
 
+// A copy of a data folder of the first build with a mark, which wrote
+// version 1 too, takes over no volume that the records of the original
+// mount: those records prove nothing of the copy.
+func TestACopyOfAnEarlierDataFolderTakesOverNothing(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	earlierVolume(e.eng, "used")
+	path := filepath.Join(t.TempDir(), "state.json")
+	writeFile(t, path, `{"version":1,"daemon":"markoftheoriginal","folder":"another-folder","sandboxes":[{"id":"sbx_earlier","image":"ubuntu:24.04","state":"running","container_id":"gone","volumes":[{"name":"used","path":"/used"}]}]}`)
+	m, logged := beside(t, e, func(c *Config) { c.StatePath = path })
+	if m.Mark() == "markoftheoriginal" {
+		t.Fatal("the copy has the mark of the original")
+	}
+	if got := volumes(t, m); len(got) != 0 {
+		t.Fatalf("the copy lists %+v", got)
+	}
+	if err := m.DeleteVolume(ctx, "used"); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("the copy deletes the volume of the original: %v", err)
+	}
+	if !strings.Contains(logged.String(), `take_over="--adopt-volume boxfork-vol-used"`) {
+		t.Fatalf("the log of the copy does not name the volume:\n%s", logged)
+	}
+}
+
 // private is an engine whose volumes no other daemon reaches, as the
 // process engine and the engine of Kubernetes are.
 type private struct{ *enginetest.Fake }

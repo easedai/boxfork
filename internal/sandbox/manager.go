@@ -728,8 +728,9 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	saved := state.Sandboxes
 	// The volumes come before the records: the volumes that a record of an
 	// earlier build mounts are the daemon's own, also when the start drops
-	// the record.
-	if err := m.adoptVolumes(ctx, state.Version == 1, saved); err != nil {
+	// the record. The records of a copy of a data folder are those of the
+	// original, and prove nothing of the copy.
+	if err := m.adoptVolumes(ctx, state.Version == 1 && state.CopiedFrom == "", saved); err != nil {
 		return nil, err
 	}
 	if err := m.ensureDefaultVolumes(ctx); err != nil {

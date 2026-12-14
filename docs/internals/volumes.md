@@ -81,7 +81,7 @@ There is no `volRecord`. The fields `volMu`, `volPending`, `volDeleting` and `ad
 An engine cannot change the labels of a volume after its create. Thus a volume of 0.4.1 or earlier keeps its name `boxfork-vol-<name>` and has no mark.
 `adoptVolumes` runs in `New` before the records and before `ensureDefaultVolumes`:
 
-1. If the state file has the version `1`, an earlier build wrote it. The daemon owns each volume without a mark that a record of the state file mounts or that `--volume` names.
+1. If the state file has the version `1` and is not a copy, an earlier build wrote it. The daemon owns each volume without a mark that a record of the state file mounts or that `--volume` names.
    It adds each one to `adopted`. It also uses the records that the start drops later, because their container is gone.
 2. For each name of `--adopt-volume` (`Config.AdoptVolumes`), `adoptOne` adds the volume to `adopted`.
    It refuses a volume that is not one of boxfork's. It also refuses a second volume with a name that the daemon has. A refusal is a warning, and the daemon starts.

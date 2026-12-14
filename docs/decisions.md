@@ -2256,7 +2256,7 @@ Issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) has the steps.
 - Two daemons on one engine can each have a volume with the same name. `docker volume ls --filter label=boxfork.volume=<name>` finds the volume of each daemon. The mark in the name tells the daemon, and `boxfork info` gives the mark of a daemon.
 - A volume of 0.4.1 or earlier has the name `boxfork-vol-<name>` and no mark. Docker cannot add a label to a volume that exists.
   Each release up to 0.4.1, and the build of decision 43, wrote a state file of version 1.
-  At a start on such a state file, the daemon owns each volume of 0.4.1 that a record mounts or that `--volume` names.
+  At a start on such a state file, the daemon owns each volume of 0.4.1 that a record mounts or that `--volume` names. A copy of a data directory does not do this.
 - The state file then has version 2. It keeps the name on the engine of each volume without the mark that the daemon owns, in `adopted_volumes`.
 - The daemon does not own a different volume without a mark. It does not list, mount or delete it.
   At each start, it writes a warning with the name of the volume and the flag `--adopt-volume <name on the engine>`.
