@@ -8,7 +8,8 @@
 #     python3 -I shell_pty.py <check> <sandbox>
 #
 # The checks are size, notty, errfile, closedout, resize, winch, interrupt,
-# restore, exitcode, killed, jobs_exit, jobs_gone and jobs_shellkill. The
+# restore, exitcode, killed, jobs_exit, jobs_gone, jobs_shellkill,
+# nested_sh, nested_su, hupless, ctrlz_program, ctrlz_shell and writer. The
 # client runs in a session of its own with the pseudo-terminal
 # as its controlling terminal, as it does for a person, so a change of the
 # size gives it SIGWINCH from the kernel.
@@ -514,7 +515,129 @@ def check_jobs(sandbox, end):
         s.close()
 
 
+def until_runs(sandbox, lines):
+    """Wait until each line is a command line of the sandbox."""
+    end_at = time.monotonic() + WAIT
+    while not set(lines) <= set(in_sandbox(sandbox, LISTING).splitlines()):
+        if time.monotonic() > end_at:
+            raise TimeoutError("%s did not all run in the sandbox" % lines)
+        time.sleep(0.2)
+
+
+def check_nested(sandbox, how):
+    """A nested shell under a program that passes SIGHUP on to nobody.
+
+    The shell of the session runs a second shell, bash -i under sh -c (how
+    "sh"), or bash under su (how "su"). The nested shell has sleep 6141 in the
+    background and sleep 6142 in the foreground. Then the client goes away.
+    shell.sh reads what still runs: on Linux, the job in the foreground and
+    the nested shell end, and the job in the background runs on.
+    """
+    s = Session([sandbox], 80, 24)
+    try:
+        s.read_until(PROMPT)
+        # su runs the shell as "bash"; with -c it would run it in a session of
+        # its own, which no terminal reaches.
+        inner = "bash " if how == "su" else "bash -i "
+        if how == "su":
+            s.line("su nobody -s /bin/bash")
+        else:
+            s.line("sh -c 'bash -i; true'")
+        until_runs(sandbox, [inner])
+        s.line("sleep 6141 >/dev/null 2>&1 &")
+        s.line("sleep 6142")
+        until_runs(sandbox, [inner, "sleep 6141 ", "sleep 6142 "])
+        s.proc.kill()
+        s.proc.wait()
+        out("status", "killed")
+    finally:
+        s.close()
+
+
+def check_hupless(sandbox):
+    """A shell that ignores SIGHUP, whose client goes away.
+
+    On Linux such a shell reads the end of its terminal and ends. shell.sh
+    reads that hupless-6151 ends: the shell, and on Docker the leader of its
+    terminal, whose command line holds the name too.
+    """
+    s = Session([sandbox, "--", "bash", "-c", "exec -a hupless-6151 bash --norc -i"], 80, 24)
+    try:
+        s.read_until(PROMPT)
+        until_runs(sandbox, ["hupless-6151 --norc -i "])
+        # As a person types it: a shell started with SIGHUP ignored can set
+        # a handler of its own.
+        s.line("trap '' HUP")
+        out("trap", ask(s, "HUPTRAP", "trap -p HUP"))
+        s.proc.kill()
+        s.proc.wait()
+        out("status", "killed")
+    finally:
+        s.close()
+
+
+def check_ctrlz_program(sandbox):
+    """Ctrl-Z at a program that the session starts itself, not a shell.
+
+    No shell is there to continue it, so on Linux the stop does not stop
+    it: the program ends by itself, and so does the client.
+    """
+    s = Session([sandbox, "--", "sh", "-c", "sleep 2; echo CZ-$((6+1))"], 80, 24)
+    try:
+        time.sleep(1)
+        s.send("\x1a")
+        out("status", s.wait(20))
+        out("done", "yes" if "CZ-7" in s.seen else "no")
+    finally:
+        s.close()
+
+
+def check_ctrlz_shell(sandbox):
+    """Ctrl-Z at a job of a shell: the shell keeps its own job control."""
+    s = Session([sandbox], 80, 24)
+    try:
+        s.read_until(PROMPT)
+        s.line("sleep 6160")
+        until_runs(sandbox, ["sleep 6160 "])
+        s.send("\x1a")
+        s.read_until("Stopped")
+        out("stopped", ask(s, "CZJOBS", "jobs | grep -c Stopped"))
+        # The shell must see the job gone before the exit: an exit with a
+        # stopped job only warns. A shell tells of the end of a job before
+        # its next command.
+        s.line("kill -9 %1")
+        out("left", ask_until(s, "CZLEFT", "jobs -p | wc -l", "0"))
+        s.line("exit")
+        out("status", s.wait())
+    finally:
+        s.close()
+
+
+def check_writer(sandbox):
+    """A shell exits while a job in its background writes all the time.
+
+    The session ends with the shell, as on Linux, and the job runs on.
+    """
+    s = Session([sandbox], 80, 24)
+    try:
+        s.read_until(PROMPT)
+        s.line("(exec -a writer-6170 sh -c 'while :; do echo w; sleep 0.1; done') &")
+        until_runs(sandbox, ["writer-6170 -c while :; do echo w; sleep 0.1; done "])
+        start = time.monotonic()
+        s.line("exit")
+        out("status", s.wait(30))
+        out("seconds", "%.1f" % (time.monotonic() - start))
+    finally:
+        s.close()
+
+
 CHECKS = {
+    "nested_sh": lambda sb: check_nested(sb, "sh"),
+    "nested_su": lambda sb: check_nested(sb, "su"),
+    "hupless": check_hupless,
+    "ctrlz_program": check_ctrlz_program,
+    "ctrlz_shell": check_ctrlz_shell,
+    "writer": check_writer,
     "jobs_exit": lambda sb: check_jobs(sb, "exit"),
     "jobs_gone": lambda sb: check_jobs(sb, "gone"),
     "jobs_shellkill": lambda sb: check_jobs(sb, "shellkill"),

@@ -179,16 +179,28 @@ ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
 # jobs that a person kept on purpose; and in the process isolation mode the
 # shell was killed before it could pass the hangup to its jobs, and a shell
 # that exited with a job in the background left its client waiting.
+#
+# A review found more: the job in the foreground of a nested shell under a
+# program that passes SIGHUP on to nobody ran on; a shell that ignores
+# SIGHUP and its leader stayed for good; Ctrl-Z stopped a program that is
+# not a shell for good; and in the process isolation mode a job that wrote
+# all the time kept the client of a shell that exited.
 terminal_rules() {
 	tr_sb="$(bx create --timeout 15m)"
-	# tr_runs <length>: whether the sleep of that length runs in the sandbox.
+	# tr_runs <command line>: whether a process of the sandbox has it, as
+	# /proc gives it with a space after each word; "sleep 6101" for a sleep.
 	tr_runs() {
 		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do tr "\0" " " <"$d/cmdline" 2>/dev/null; echo; done' 2>/dev/null |
-			grep -qx "sleep $1 *"
+			grep -qx "$(case "$1" in [0-9]*) echo "sleep $1" ;; *) echo "$1" ;; esac) *"
 	}
 	tr_stopped() { ! tr_runs "$1"; }
+	# tr_none <text>: whether no command line of the sandbox holds the text.
+	tr_none() {
+		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do tr "\0" " " <"$d/cmdline" 2>/dev/null; echo; done' >"$T/tr_list" 2>/dev/null &&
+			! grep -q -- "$1" "$T/tr_list"
+	}
 	tr_clean() {
-		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do case "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" in "sleep 610"?" ") kill -9 "${d#/proc/}";; esac; done' >/dev/null 2>&1
+		bx exec "$tr_sb" 'for d in /proc/[0-9]*; do case "$(tr "\0" " " <"$d/cmdline" 2>/dev/null)" in "sleep 61"??" "|"bash -i "|"bash "|hupless-6151*|writer-6170*) kill -9 "${d#/proc/}";; esac; done' >/dev/null 2>&1
 	}
 	if pty jobs_exit "$tr_sb"; then
 		same "a shell on a terminal that exits ends its session (status 0)" "$(ptyfield status)" 0
@@ -223,6 +235,59 @@ terminal_rules() {
 		check "a job that the shell disowned runs on after its shell was killed" tr_runs 6104
 	else
 		bad "the shell of a session with jobs could not be killed"
+	fi
+	tr_clean
+	if pty nested_sh "$tr_sb"; then
+		check "the job in the foreground of a nested shell gets the hangup" until_true 150 tr_stopped 6142
+		check "the nested shell reads the end of its terminal and ends" until_true 150 tr_stopped "bash -i"
+		sleep 3
+		check "the job in the background of the nested shell runs on, as on Linux" tr_runs 6141
+	else
+		bad "a nested shell could not lose its client"
+	fi
+	tr_clean
+	if bx exec "$tr_sb" "su nobody -s /bin/sh -c 'id -u'" 2>/dev/null | grep -qx 65534; then
+		if pty nested_su "$tr_sb"; then
+			check "the job in the foreground of a shell under su gets the hangup" until_true 150 tr_stopped 6142
+			check "the shell under su reads the end of its terminal and ends" until_true 150 tr_stopped bash
+			sleep 3
+			check "the job in the background of the shell under su runs on" tr_runs 6141
+		else
+			bad "a shell under su could not lose its client"
+		fi
+	else
+		echo "SKIP  a shell under su: su cannot change the user in this sandbox"
+	fi
+	tr_clean
+	if pty hupless "$tr_sb"; then
+		has "the shell ignores SIGHUP" "$(ptyfield trap)" "trap -- '' SIGHUP"
+		# Within the bound of the leader, 2 seconds, and the 8 seconds of the
+		# hangup of the daemon.
+		check "a shell that ignores SIGHUP ends after its client went away" until_true 150 tr_stopped "hupless-6151 --norc -i"
+		check "and nothing of its session is left, also on Docker the leader of its terminal" until_true 50 tr_none hupless-6151
+	else
+		bad "a shell that ignores SIGHUP could not lose its client"
+	fi
+	tr_clean
+	if pty ctrlz_program "$tr_sb"; then
+		same "Ctrl-Z does not stop a program of a session that no shell can continue (status 0)" "$(ptyfield status)" 0
+		same "and the program ran to its end" "$(ptyfield done)" yes
+	else
+		bad "Ctrl-Z at a program of a session left it stopped"
+	fi
+	if pty ctrlz_shell "$tr_sb"; then
+		same "Ctrl-Z stops a job of a shell, which the shell lists as stopped" "$(ptyfield stopped)" 1
+		same "and the shell exits 0 after" "$(ptyfield status)" 0
+	else
+		bad "Ctrl-Z at a job of a shell"
+	fi
+	tr_clean
+	if pty writer "$tr_sb"; then
+		same "a shell exits while its job writes all the time, and the session ends (status 0)" "$(ptyfield status)" 0
+		check "and it ends within 5 seconds ($(ptyfield seconds)s)" awk "BEGIN { exit !($(ptyfield seconds) < 5) }"
+		check "the job that writes runs on, as on Linux" tr_runs "writer-6170 -c while :; do echo w; sleep 0.1; done"
+	else
+		bad "a shell with a job that writes all the time could not exit"
 	fi
 	tr_clean
 	bx kill "$tr_sb" >/dev/null
