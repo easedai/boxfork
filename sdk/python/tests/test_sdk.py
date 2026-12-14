@@ -3892,6 +3892,98 @@ class TestTransport(Base):
         self.assertTrue(line.startswith("CONNECT sandboxes.example.com:7443 HTTP/1."), line)
         self.assertFalse(sent_key)
 
+    KEY = "abx_some_key_0000000000000"
+
+    def test_a_request_that_changes_nothing_waits_for_a_restart_of_the_daemon(self):
+        """A daemon that answered and then refuses a connection restarts, as
+        for an upgrade. A list waits for the new daemon. A create is not
+        sent again: it says at once that the daemon restarts and that
+        nothing of it was done."""
+        daemon = RestartingDaemon(self, lambda method, where, body: (200, {"sandboxes": []}))
+        self.assertEqual(self.Sandbox.list(url=daemon.url, api_key=self.KEY), [])
+        daemon.stop()
+        began = time.monotonic()
+        with self.assertRaises(DaemonUnreachable) as raised:
+            self.Sandbox.create(url=daemon.url, api_key=self.KEY)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertIn("it restarts", str(raised.exception))
+        self.assertIn("nothing was done", str(raised.exception))
+
+        started = daemon.start_again(after=1)
+        began = time.monotonic()
+        self.assertEqual(self.Sandbox.list(url=daemon.url, api_key=self.KEY), [])
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        started.join()
+        self.assertEqual([method for method, _where, _body in daemon.heard], ["GET", "GET"])
+
+    def test_a_daemon_that_never_answered_is_not_waited_for(self):
+        """A refused connection from a daemon that never answered is a daemon
+        that was not started, or a wrong address: the program learns it at once."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        url = "http://127.0.0.1:%d" % listener.getsockname()[1]
+        listener.close()
+        began = time.monotonic()
+        with self.assertRaises(DaemonUnreachable) as raised:
+            self.Sandbox.list(url=url, api_key=self.KEY)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertIn("could not be reached", str(raised.exception))
+
+    def test_a_restart_is_waited_for_a_bounded_time(self):
+        """A daemon that does not come back ends the wait with an error that
+        says how long the client tried."""
+        daemon = RestartingDaemon(self, lambda method, where, body: (200, {"sandboxes": []}))
+        self.assertEqual(self.Sandbox.list(url=daemon.url, api_key=self.KEY), [])
+        daemon.stop()
+        with mock.patch.object(boxfork._api, "RESTART_WAIT", 0.5):
+            began = time.monotonic()
+            with self.assertRaises(DaemonUnreachable) as raised:
+                self.Sandbox.list(url=daemon.url, api_key=self.KEY)
+            took = time.monotonic() - began
+        self.assertIn("also after", str(raised.exception))
+        self.assertTrue(0.4 <= took < 5, took)
+
+    def test_a_request_that_changes_nothing_goes_again_after_daemon_stopping(self):
+        """The stop of a daemon answers the requests that it ended with 503
+        daemon_stopping. A list goes again; a create gets the words of the daemon."""
+        stopping = {"left": 2}
+
+        def answer(method, where, body):
+            if method == "GET" and stopping["left"] == 0:
+                return 200, {"sandboxes": []}
+            if method == "GET":
+                stopping["left"] -= 1
+            return 503, {"error": {"code": "daemon_stopping", "message": "the daemon stopped before the request ended"}}
+        daemon = FakeDaemon(self, answer)
+        with self.assertRaises(APIError):  # the first answer: the client learns that a daemon is there
+            self.Sandbox.create(url=daemon.url, api_key=self.KEY)
+        self.assertEqual(self.Sandbox.list(url=daemon.url, api_key=self.KEY), [])
+        with self.assertRaises(APIError) as raised:
+            self.Sandbox.create(url=daemon.url, api_key=self.KEY)
+        self.assertEqual((raised.exception.status, raised.exception.code), (503, "daemon_stopping"))
+        self.assertIn("daemon stopped", str(raised.exception))
+        self.assertEqual([method for method, _where, _body in daemon.heard], ["POST", "GET", "GET", "GET", "POST"])
+
+
+class RestartingDaemon(FakeDaemon):
+    """A stand-in daemon that stops and starts again at its address, as a
+    daemon that restarts: in between, the address refuses connections."""
+
+    def stop(self):
+        self.close()
+
+    def start_again(self, after):
+        """Start again at the same address once ``after`` seconds are over,
+        in a thread, which this returns."""
+        port = self._server.server_address[1]
+
+        def run():
+            time.sleep(after)
+            self._server = http.server.ThreadingHTTPServer(("127.0.0.1", port), self._handler())
+            threading.Thread(target=self._server.serve_forever, name="fake-daemon", daemon=True).start()
+        started = threading.Thread(target=run, daemon=True)
+        started.start()
+        return started
+
 
 #: The classes that run against both clients.
 CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTrusted, TestRunSteps, TestTheKeyGoesNowhereElse,

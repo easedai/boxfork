@@ -26,16 +26,17 @@ import http.client
 import json
 import os
 import socket
+import time
 import urllib.parse
 import urllib.request
 import weakref
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, lost_message, not_the_daemon,
-                   parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message,
-                   upgrade_head)
+from ._api import (ANSWERED, REDIRECTS, Request, api_error, content_length, cut_answer, head_read, lost_message,
+                   not_the_daemon, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, refused,
+                   repeatable, restart_pause, unreachable_message, upgrade_head)
 from ._http import is_local, settings, tls_context
-from .errors import BoxforkError, DaemonUnreachable
+from .errors import APIError, BoxforkError, DaemonUnreachable
 
 #: How many connections to one address one event loop keeps open at most.
 DEFAULT_MAX_CONNECTIONS = 100
@@ -45,6 +46,14 @@ _PIECE = 1 << 16
 
 class Cut(Exception):
     """The answer ended before its body did."""
+
+
+class _Refused(Exception):
+    """Nothing listens at the address of the daemon, and nothing was sent."""
+
+    def __init__(self, reason: OSError):
+        super().__init__(str(reason))
+        self.reason = reason
 
 
 #: How many callbacks of streamed runs the running task is inside of.
@@ -334,15 +343,42 @@ class _Exchange:
     async def __aenter__(self) -> Response:
         self._pool = _pool(self._conn.origin)
         self._level = _level.get()
+        # A restart of the daemon is refused connections, and 503
+        # daemon_stopping for a request that the stop of the old daemon
+        # ended. Only a request that changes nothing goes again, and it has
+        # no body. See _api.RESTART_WAIT.
+        url = self._conn.url
+        again = repeatable(self._method) and url in ANSWERED
+        start, pause = time.monotonic(), 0.1
+        while True:
+            try:
+                return await self._exchange()
+            except _Refused as e:
+                wait = restart_pause(start, pause) if again else None
+                if wait is None:
+                    raise DaemonUnreachable(unreachable_message(url, e.reason, time.monotonic() - start if again else 0)) from None
+            except APIError as e:
+                wait = restart_pause(start, pause) if again and e.code == "daemon_stopping" else None
+                if wait is None:
+                    raise
+            await asyncio.sleep(wait)
+            pause = min(2 * pause, 1.0)
+
+    async def _exchange(self) -> Response:
+        """Send the request one time and read the head of its answer."""
+        assert self._pool is not None
         try:
             self._link = await self._pool.get(self._level)
         except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
+            if refused(e):
+                raise _Refused(e) from None
             raise DaemonUnreachable(unreachable_message(self._conn.url, e)) from None
         try:
             res = await self._send()
         except BaseException:
             self._release(False)
             raise
+        ANSWERED.add(self._conn.url)
         if 200 <= res.status < 300:
             self._res = res
             return res
