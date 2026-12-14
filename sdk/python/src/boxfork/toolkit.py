@@ -75,7 +75,7 @@ MARK_KEY = "boxfork.session"
 OWN_KEY = "boxfork.session_sandbox"
 # The first release of the daemon whose tools keep the marks. The tools of
 # an earlier daemon refuse metadata, and their definitions say nothing of it.
-_MARK_SINCE = "0.4.2"
+_MARK_SINCE = "0.5.0"
 # The arguments of the tools of this release that a daemon of 0.4.1 or
 # earlier does not have. The toolkit offers the daemon's own definitions, so
 # a model sees none of them there; if it gives one all the same, the refusal
@@ -129,7 +129,7 @@ class Toolkit:
     its sandboxes hold at once (0: no cap). ``session`` names the toolkit: a
     later toolkit of the same name takes back what this one left, and
     unless ``keep`` is set the toolkit then leaves its sandboxes, where the
-    daemon keeps the name on them (0.4.2 or later). ``all_sandboxes`` lets the model see and
+    daemon keeps the name on them (0.5.0 or later). ``all_sandboxes`` lets the model see and
     use every sandbox of the daemon, not only the toolkit's. A toolkit may be
     used from several threads at once. Once closed it carries out no more
     calls.
