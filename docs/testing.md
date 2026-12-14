@@ -689,7 +689,7 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 | End | No sandbox, no container and no volume of boxfork are left. The volumes of the earlier build that the last start does not own, the script removes with `docker volume rm`. |
 
 On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
-With the volumes of [decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 74 checks passed and none failed on the same machine, also on 14 December 2026.
+With the volumes of [decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 76 checks passed and none failed on the same machine, also on 14 December 2026. That run had the claims and the file of the mark.
 The build before the take-over on an engine of one daemon failed 9 of them: it did not list the volume that nothing names.
 
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
@@ -712,7 +712,7 @@ The tester of issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) found 
 | A restore | With A stopped, the copy takes over the volume with `--adopt-volume` and `:gone`, and reads the file of A. It keeps the volume at a start without the flag, by its claim. A, started again, does not list the volume. |
 | B loses its state file | B keeps its mark and lists its volume. The start leaves the container of the sandbox that it has no record of, and says so. |
 
-On 14 December 2026, on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`, 35 checks passed and none failed.
+On 14 December 2026, on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`, 49 checks passed and none failed.
 The build of `main` before decision 46 failed 14 checks there. B deleted the volume of A with status 0, and the file of A was gone.
 
 ### The examples of the documentation
