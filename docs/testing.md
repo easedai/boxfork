@@ -688,7 +688,9 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 | End | No sandbox, no container and no volume of boxfork are left. The volumes of the earlier build that the last start does not own, the script removes with `docker volume rm`. |
 
 On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
-With the volumes of [decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 69 checks passed and none failed on the same machine, also on 14 December 2026.
+With the volumes of [decision 46](decisions.md#46-a-volume-belongs-to-the-daemon-whose-mark-it-has-and-its-name-on-the-engine-holds-the-mark), 74 checks passed and none failed on the same machine, also on 14 December 2026.
+The build before the take-over on an engine of one daemon failed 9 of them: it did not list the volume that nothing names.
+
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
 Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
