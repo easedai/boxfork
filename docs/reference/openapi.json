@@ -2120,6 +2120,9 @@
           "daemon_stopping": [
             503
           ],
+          "foreign": [
+            409
+          ],
           "gpu_check_failed": [
             502
           ],
