@@ -670,6 +670,8 @@ type Manager struct {
 	stopWait time.Duration
 	// bridgeWait is how long the helper has to say whether a port is open.
 	bridgeWait time.Duration
+	// lookWait is how long the helper has to look before a session.
+	lookWait time.Duration
 
 	// pools are the pools of sandboxes kept ready, and poolKick asks the
 	// loop that fills them for a pass.
@@ -696,7 +698,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
 		helloWait: keptHello, stall: keptStall, openRetry: keptRetry, stopWait: 10 * time.Second,
-		bridgeWait: bridgeOpen,
+		bridgeWait: bridgeOpen, lookWait: lookBound,
 	}
 	m.setup = m.setupOf()
 	if err := m.ensureDefaultVolumes(ctx); err != nil {

@@ -264,11 +264,20 @@ func (m *Manager) programsOf(id string) string {
 	return guest.InstallInSandbox
 }
 
+// lookBound is how long the look before a session may take. A look takes
+// milliseconds; a helper that takes this long is not answering.
+const lookBound = 10 * time.Second
+
 // lookFirst asks the helper of a sandbox why a program cannot start, before
 // an engine starts it: see the op "look" of the helper. ok is false where
 // the look could not run: the helper did not start, or it is of an earlier
 // build, which does not know the op. No fault is then known.
 func (m *Manager) lookFirst(ctx context.Context, id, program, dir string, env map[string]string) (guest.Why, bool) {
+	// The look is a short call of the daemon and no command of a person,
+	// so it has a bound: a helper that does not answer in that time gives
+	// no fault, and the session goes on without it.
+	ctx, cancel := context.WithTimeout(ctx, m.lookWait)
+	defer cancel()
 	// Without a PATH of the request, the helper takes the PATH of the
 	// sandbox, which it runs with, as the program does.
 	h, err := m.simple(ctx, id, guest.FSSpec{Op: "look", Path: program, Dir: dir, Search: env["PATH"]})

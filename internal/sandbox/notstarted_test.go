@@ -609,3 +609,40 @@ func TestACommandRefusedForWantOfAProcessNamesTheLimitOnlyAtIt(t *testing.T) {
 		}
 	}
 }
+
+// A look that does not answer in its time, and a look whose cause this
+// build cannot say, give no fault: the engine starts the program.
+func TestALookThatSaysNothingUsableStartsTheProgram(t *testing.T) {
+	e := setup(t, 0, nil)
+	e.eng.DirectStart = true
+	e.m.lookWait = 200 * time.Millisecond
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var started []engine.ExecSpec
+	e.eng.SetTTYHook(func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		started = append(started, spec)
+		return nil
+	})
+	unknown := `{"ok":true,"why":{"reason":"a_cause_of_a_newer_build"}}` + "\n"
+	for what, hang := range map[string]bool{"a look that hangs": true, "a cause this build cannot say": false} {
+		started = nil
+		e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
+			if !hang {
+				return fakeHelper(strings.NewReader(unknown))
+			}
+			// A helper that never answers: its stream ends only when the
+			// daemon closes it.
+			r, w := io.Pipe()
+			s := fakeHelper(r)
+			s.Closer = closerFunc(func() error { w.Close(); return nil })
+			return s
+		}
+		begin := time.Now()
+		session(t, e.m, sb.ID, ShellRequest{Argv: []string{"no-such-program-of-boxfork"}})
+		if len(started) != 1 {
+			t.Errorf("%s: the engine started %+v, want the program", what, started)
+		}
+		if took := time.Since(begin); took > 5*time.Second {
+			t.Errorf("%s: the session took %v to open", what, took)
+		}
+	}
+}

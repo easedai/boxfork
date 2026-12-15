@@ -187,7 +187,9 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	// error output, and the status of a shell. Where the look cannot run,
 	// no fault is known, and the engine starts the program as it would.
 	if direct, ok := m.cfg.Engine.(engine.DirectStart); ok && direct.StartsDirectly() {
-		if why, ok := m.lookFirst(ctx, id, argv[0], req.Cwd, req.Env); ok && why != (guest.Why{}) {
+		// A cause that this build cannot say, from a helper of a newer
+		// build, is no fault that it knows: the engine decides.
+		if why, ok := m.lookFirst(ctx, id, argv[0], req.Cwd, req.Env); ok && m.whyWords(id, why, argv[0], req.Cwd) != "" {
 			msg := "boxfork: " + m.whyWords(id, why, argv[0], req.Cwd) + "\n"
 			sh, err := m.openSession(ctx, id, mark, func(context.Context, string) (*engine.ExecStream, error) {
 				return saidStream(msg, why.Status(), req.Terminal), nil
