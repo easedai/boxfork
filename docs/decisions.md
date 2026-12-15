@@ -2502,6 +2502,7 @@ A live run at the limit of processes found its cost. "Other choices" below gives
   No helper process is in the chain, so the process, its ID, its terminal and its signals are as on `main`.
 - If the look cannot run, no fault is known, and the engine starts the program. What the engine says then passes through with its status.
   Examples are a helper that did not start at the limit of processes, and a helper of an earlier build, which refuses the op.
+  A look with no answer in 10 seconds, and a look that names a cause that this build does not know, also give no fault.
 - The look leaves a program for another CPU to the kernel, because an emulator such as QEMU or Rosetta can run it.
   A session on Docker of such a program thus gets the words and the status of the engine. A command still gets 126 and the sentence, because its look comes after a failure.
 - A program that goes away between the look and the start gets the words of the engine. That is true, and it is rare.

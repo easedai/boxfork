@@ -628,6 +628,7 @@ Version 10 says why a program did not start where it starts the program (`Look`)
 Version 10 also has the op `look` of `fs`. A daemon asks for it before an engine starts the program of a terminal session itself, as Docker does.
 
 A helper of an earlier build refuses the op as invalid, and the daemon then starts the program as before.
+The daemon waits 10 seconds at most for the answer (`lookBound` in [internal/sandbox/notstarted.go](../../internal/sandbox/notstarted.go)). A cause that the daemon does not know is no fault either.
 A helper of an earlier build gives 127 for each command that did not start, with its own words.
 An example is "fork/exec /bin/bash: no such file or directory" for a directory that is not there.
 

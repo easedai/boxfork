@@ -174,6 +174,7 @@ Rules:
 - If the look finds no fault, the engine starts the program directly.
   No helper is between the engine and the program, so the program has the process, the terminal and the signals.
 - If the look cannot run, no fault is known, and the engine starts the program.
+  A look that gives no answer in 10 seconds, or that names a cause that this build does not know, gives the same result.
   Examples are a helper that the sandbox cannot start at its limit of processes, and a helper of an earlier build, which refuses the look.
   Where the engine then cannot start the program, the session gets the words and the status of the engine as they are. The daemon does not read them.
   A program that goes away between the look and the start also gets the words of the engine.
