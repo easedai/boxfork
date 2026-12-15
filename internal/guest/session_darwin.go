@@ -46,3 +46,7 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// flushRequest drops what a terminal holds, TIOCFLUSH. On macOS its
+// argument points to the queues to drop; with none, it drops both.
+const flushRequest = syscall.TIOCFLUSH

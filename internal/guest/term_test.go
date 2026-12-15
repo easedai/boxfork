@@ -333,30 +333,46 @@ func TestAHangUpHoldsTheForegroundAndTheShellsThatWaitForIt(t *testing.T) {
 	}
 }
 
-// After the bound, a job of the foreground that a script without job
-// control started, and that ignores SIGHUP, as under nohup, is spared: here
-// sh, 50, the leader, with its job 51 in its own group. The leader, a
-// process that waits for the foreground, and a job that does not ignore
-// SIGHUP get SIGKILL. The helper ended such a nohup job.
-func TestAJobOfTheForegroundUnderNohupIsSparedAfterTheBound(t *testing.T) {
+// After the bound of a hangup, what was on the terminal at the hangup, and a
+// child in the group of one, can get SIGKILL: here the leader, 50, its
+// script job 51 in its group, and its child 52; not the job in the
+// background, 53, in a group of its own, and not a process that left the
+// terminal, 54, or that is a new process with the number of one, 55.
+func TestTheCandidatesOfTheKillAreTheRecordAndItsChildrenInItsGroup(t *testing.T) {
 	t50 := terminal{sid: 50, tty: 34816, self: 9}
-	procs := []proc{
+	at := []proc{
 		{pid: 50, ppid: 1, pgrp: 50, sid: 50, tty: 34816, tpgid: 50, state: 'S', start: 100},
 		{pid: 51, ppid: 50, pgrp: 50, sid: 50, tty: 34816, tpgid: 50, state: 'S', start: 110},
+		{pid: 55, ppid: 50, pgrp: 50, sid: 50, tty: 34816, tpgid: 50, state: 'S', start: 150},
 	}
-	held := heldAt(procs, t50, 50, foreground(procs, t50))
-	ignores := sigState{state: 'S', ignored: 1 << (uint(syscall.SIGHUP) - 1)}
-	for _, h := range held {
-		want := h.pid != 51
-		if got := killAfterBound(h, ignores); got != want {
-			t.Errorf("process %d, which ignores SIGHUP: kill %v, want %v", h.pid, got, want)
-		}
-		if got := killAfterBound(h, sigState{state: 'S'}); !got {
-			t.Errorf("process %d, which does not ignore SIGHUP: spared", h.pid)
-		}
+	held := heldAt(at, t50, 50, foreground(at, t50))
+	later := []proc{
+		{pid: 50, ppid: 1, pgrp: 50, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 100},
+		{pid: 51, ppid: 50, pgrp: 50, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 110},
+		{pid: 52, ppid: 51, pgrp: 50, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 120},
+		{pid: 53, ppid: 50, pgrp: 53, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 130},
+		{pid: 54, ppid: 50, pgrp: 50, sid: 54, tty: 0, tpgid: -1, state: 'S', start: 140},
+		{pid: 55, ppid: 1, pgrp: 50, sid: 50, tty: 34816, tpgid: 0, state: 'S', start: 999},
 	}
-	if len(held) != 2 {
-		t.Fatalf("the hangup held %v, want the leader and its job", held)
+	got := candidatesAt(later, t50, held)
+	slices.Sort(got)
+	if !slices.Equal(got, []int{50, 51, 52}) {
+		t.Fatalf("the candidates are %v, want 50, 51 and 52", got)
+	}
+}
+
+// A process holds the terminal where one of its descriptors is the end of
+// the terminal that the program has, or /dev/tty. nohup takes its program
+// off the terminal.
+func TestAProcessHoldsTheTerminalByItsDescriptors(t *testing.T) {
+	if !holdsTerminal([]string{"/dev/null", "/dev/pts/3"}, "/dev/pts/3") {
+		t.Fatal("a reader of the terminal does not hold it")
+	}
+	if !holdsTerminal([]string{"/dev/tty"}, "/dev/pts/3") {
+		t.Fatal("a process with /dev/tty open does not hold the terminal")
+	}
+	if holdsTerminal([]string{"/dev/null", "/root/nohup.out", "pipe:[42]", "/dev/pts/4"}, "/dev/pts/3") {
+		t.Fatal("a process under nohup, or on another terminal, holds the terminal")
 	}
 }
 

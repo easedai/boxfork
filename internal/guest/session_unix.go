@@ -61,3 +61,17 @@ func ioctl(fd, req uintptr, arg unsafe.Pointer) error {
 	}
 	return nil
 }
+
+// dropInput drops what the terminal at replica holds for the program that
+// reads it: TCFLSH with TCIFLUSH on the end that the program has.
+func dropInput(replica string) {
+	if replica == "" {
+		return
+	}
+	r, err := os.OpenFile(replica, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	control(r, func(fd uintptr) error { return ioctl(fd, flushRequest, nil) })
+}

@@ -32,3 +32,7 @@ func openPTY() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// flushRequest drops what a terminal holds, TCFLSH, the same on amd64 and
+// arm64. Its argument TCIFLUSH, 0, drops what waits for the reader.
+const flushRequest = 0x540b

@@ -478,7 +478,7 @@ func (l *sessionLink) endAll(prog *sessionProg) {
 		for end := time.Now().Add(leaderWait); time.Now().Before(end) && len(prog.lead.heldLeft()) > 0; {
 			time.Sleep(heldPoll)
 		}
-		prog.lead.endHeld()
+		prog.lead.endHolders(prog.replica)
 		os.Exit(128 + int(syscall.SIGHUP))
 	}
 	signalSession(prog, l.mark, syscall.SIGHUP)
@@ -528,10 +528,13 @@ type sessionProg struct {
 	in   *os.File
 	outs []output
 	// term is the terminal of the program, which is in as well; nil
-	// without one.
-	term *os.File
-	// cut is set at a hangup: the program gets no more input.
-	cut atomic.Bool
+	// without one. replica is the path of the end that the program has.
+	term    *os.File
+	replica string
+	// cut is set at a hangup: the program gets no more input. writeMu is
+	// held by each write of input.
+	cut     atomic.Bool
+	writeMu sync.Mutex
 	// pid is the program's, which leads its process group, and on a
 	// terminal its session. proc signals it only while it was not
 	// collected; lead keeps the rules of its terminal.
@@ -560,6 +563,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 		cmd.SysProcAttr = terminalAttr()
 		err = cmd.Start()
+		replica := slave.Name()
 		slave.Close()
 		if err != nil {
 			master.Close()
@@ -570,7 +574,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		// The program has its terminal once it started: the child of the
 		// fork takes it before it runs the program.
 		lead := &termLeader{t: terminal{dir: "/proc", sid: pid, tty: ttyOf("/proc", pid), self: os.Getpid()}}
-		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
+		return &sessionProg{in: master, term: master, replica: replica, outs: []output{{master, FrameStdout}}, pid: pid, proc: cmd.Process, lead: lead, ended: make(chan struct{})}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {
@@ -615,7 +619,12 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 // write gives the program input. A program that ended takes none, and
 // that is no error of the session.
 func (p *sessionProg) write(b []byte) {
-	if p != nil && !p.cut.Load() {
+	if p == nil {
+		return
+	}
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if !p.cut.Load() {
 		p.in.Write(b)
 	}
 }
@@ -635,9 +644,17 @@ func (p *sessionProg) hasEnded() bool {
 
 // cutInput ends the input of a program on a terminal at a hangup: what
 // comes later is dropped, and a write that waits for the terminal ends now.
+// Then what the terminal holds for the program and the program did not
+// read yet is dropped too, as a hangup of Linux drops it: lines that were
+// sent and wait, and a line that was not sent. That writes no byte and
+// changes no setting of the terminal.
 func (p *sessionProg) cutInput() {
 	p.cut.Store(true)
 	p.in.SetWriteDeadline(time.Now())
+	// The write that waited has returned once the lock is free.
+	p.writeMu.Lock()
+	p.writeMu.Unlock()
+	dropInput(p.replica)
 }
 
 // endInput ends the input of a program without a terminal. A terminal has

@@ -295,17 +295,17 @@ func TestARawReaderIsEndedWithNoByteWhenTheEngineGoesAway(t *testing.T) {
 	}
 }
 
-// On Kubernetes a process that waits for the foreground and ignores SIGHUP,
-// as a nested shell does, is ended after the bound of the hangup, also when
-// the program of the session died at the hangup: here sh dies, and the
-// inner sh, which ignores SIGHUP, waits for its sleep. The helper waits for
-// that end before it ends. The helper ended when its program ended, and the
-// inner sh ran on.
-func TestAParentThatWaitsAndIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
+// On Kubernetes a process of the foreground, or one that waits for it, that
+// ignores SIGHUP and holds the terminal open is ended after the bound of
+// the hangup: here sh, the program, waits for an inner sh, which waits for
+// its sleep, and each ignores SIGHUP. The helper waits for that end before
+// it ends. On Linux each of them ends once its read gives the end of the
+// terminal; under gVisor nothing gives it that end.
+func TestAProcessThatHoldsTheTerminalAndIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
 	dir := t.TempDir()
 	log, pidFile := filepath.Join(dir, "log"), filepath.Join(dir, "pid")
 	d := startSession(t, SessionSpec{
-		Argv: []string{"sh", "-c", `sh -c 'trap "" HUP; echo $$ >` + pidFile + `; sleep 30; true'; echo after >` + log},
+		Argv: []string{"sh", "-c", `trap '' HUP; sh -c 'echo $$ >` + pidFile + `; sleep 30; true'; echo after >` + log},
 		Env:  map[string]string{SessionMark: TermMark + "fgchain"},
 		Term: &TermSize{Cols: 80, Rows: 24},
 	})
@@ -318,7 +318,7 @@ func TestAParentThatWaitsAndIgnoresTheHangUpIsEndedAfterTheBound(t *testing.T) {
 		t.Fatalf("the helper ended %v after the hangup, before the bound of %v", took, leaderWait)
 	}
 	if st := stateOf(pid); st != 0 && st != 'Z' {
-		t.Fatalf("the inner sh, which waits for the foreground, is in state %q after the helper ended, want it ended", st)
+		t.Fatalf("the inner sh, which holds the terminal, is in state %q after the helper ended, want it ended", st)
 	}
 }
 
@@ -340,6 +340,101 @@ func TestAJobUnderNohupLivesTheEndOfItsSession(t *testing.T) {
 	time.Sleep(time.Second)
 	if st := stateOf(pid); st == 0 || st == 'Z' {
 		t.Fatalf("the job under nohup ended with its session")
+	}
+}
+
+// A program under nohup in the foreground, with a child, runs to its end
+// after the end of its session, as on Linux: nohup took it off the
+// terminal, so it holds no descriptor of it. Here the program of the
+// session, which ignores SIGHUP and holds the terminal, waits for it, and
+// is ended. The helper ended the program under nohup too, as a parent that
+// waits for the foreground.
+func TestAProgramUnderNohupWithAChildRunsToItsEnd(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; nohup sh -c 'sleep 3; touch ` + ran + `' >/dev/null 2>&1; sleep 30`},
+		Env:  map[string]string{SessionMark: TermMark + "nohupchild"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	time.Sleep(500 * time.Millisecond)
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	for end := time.Now().Add(6 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(ran); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the program under nohup did not run to its end")
+		}
+	}
+}
+
+// A loop that ignores SIGHUP is ended after the bound where it holds the
+// terminal open, as gVisor gives it no end of the terminal; with its input
+// and output elsewhere it runs on, as on Linux.
+func TestALoopThatIgnoresTheHangUpEndsOnlyWithTheTerminalOpen(t *testing.T) {
+	dir := t.TempDir()
+	away, open := filepath.Join(dir, "away"), filepath.Join(dir, "open")
+	d := startSession(t, SessionSpec{
+		Argv: []string{"sh", "-c", `trap '' HUP; sh -c 'echo $$ >` + away + `; while :; do sleep 0.2; done' </dev/null >/dev/null 2>&1 & exec sh -c 'echo $$ >` + open + `; while :; do sleep 0.2; done'`},
+		Env:  map[string]string{SessionMark: TermMark + "loops"},
+		Term: &TermSize{Cols: 80, Rows: 24},
+	})
+	awayPID, openPID := pidIn(t, away), pidIn(t, open)
+	t.Cleanup(func() { syscall.Kill(awayPID, syscall.SIGKILL); syscall.Kill(openPID, syscall.SIGKILL) })
+	d.in.Close()
+	d.waitEnd(sessionEndWait)
+	if st := stateOf(openPID); st != 0 && st != 'Z' {
+		t.Fatalf("the loop with the terminal open is in state %q after the bound, want it ended", st)
+	}
+	if st := stateOf(awayPID); st == 0 || st == 'Z' {
+		t.Fatalf("the loop with its input and output elsewhere ended with its session")
+	}
+}
+
+// Lines that were sent and wait in the terminal when the engine goes away
+// do not reach a shell that ignores SIGHUP, as a hangup of Linux drops them:
+// the shell runs sleep 1 while two commands wait. The commands ran when the
+// sleep ended.
+func TestLinesThatWaitInTheTerminalDoNotRunAfterTheHangUp(t *testing.T) {
+	for _, shell := range []string{"bash --norc -i", "dash -i"} {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		d := startSession(t, SessionSpec{
+			Argv: []string{"sh", "-c", `trap '' HUP; echo up >` + log + `; exec ` + shell},
+			Env:  map[string]string{SessionMark: TermMark + "ahead"},
+			Term: &TermSize{Cols: 80, Rows: 24},
+		})
+		waitFor(t, log, "up", 5*time.Second)
+		time.Sleep(300 * time.Millisecond)
+		d.send(FrameStdin, []byte("sleep 1\ntouch "+filepath.Join(dir, "ran1")+"\ntouch "+filepath.Join(dir, "ran2")+"\n"))
+		time.Sleep(300 * time.Millisecond)
+		d.in.Close()
+		d.cmd.Process.Signal(syscall.SIGHUP)
+		d.waitEnd(sessionEndWait)
+		time.Sleep(time.Second)
+		for _, f := range []string{"ran1", "ran2"} {
+			if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+				t.Fatalf("%s: a command that waited in the terminal ran after the hangup: %s is there", shell, f)
+			}
+		}
+	}
+}
+
+// Once its program ended, the helper ends within its bound also when the
+// engine goes silent and reads nothing more, with and without a terminal:
+// the engine sends no beat and no FrameExitRead, and keeps its stream open.
+// The helper waited for good.
+func TestAHelperWhoseProgramEndedEndsWhenItsEngineGoesSilent(t *testing.T) {
+	for _, term := range []*TermSize{nil, {Cols: 80, Rows: 24}} {
+		d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "echo hi; exit 3"}, BeatMS: 500, Term: term})
+		if _, _, code := d.untilExit(); code != 3 {
+			t.Fatalf("the status is %d, want 3", code)
+		}
+		if got := statusOf(t, d.waitEnd(4*500*time.Millisecond+sessionEndWait)); got != 3 {
+			t.Fatalf("the helper ended with %d, want the status of its program, 3 (terminal %v)", got, term != nil)
+		}
 	}
 }
 
@@ -613,21 +708,5 @@ func TestASlowReaderGetsAllThatTheProgramOfATerminalWrote(t *testing.T) {
 	}
 	if miss := lost(out.String(), n); miss != "" || code != 5 {
 		t.Fatalf("the reader got %d bytes and the status %d: %s; want each line and 5", out.Len(), code, miss)
-	}
-}
-
-// Once its program ended, the helper ends within its bound also when the
-// engine goes silent and reads nothing more, with and without a terminal:
-// the engine sends no beat and no FrameExitRead, and keeps its stream open.
-// The helper waited for good.
-func TestAHelperWhoseProgramEndedEndsWhenItsEngineGoesSilent(t *testing.T) {
-	for _, term := range []*TermSize{nil, {Cols: 80, Rows: 24}} {
-		d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "echo hi; exit 3"}, BeatMS: 500, Term: term})
-		if _, _, code := d.untilExit(); code != 3 {
-			t.Fatalf("the status is %d, want 3", code)
-		}
-		if got := statusOf(t, d.waitEnd(4*500*time.Millisecond+sessionEndWait)); got != 3 {
-			t.Fatalf("the helper ended with %d, want the status of its program, 3 (terminal %v)", got, term != nil)
-		}
 	}
 }
