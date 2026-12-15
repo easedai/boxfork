@@ -279,25 +279,17 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 	} else {
 		err = cmd.Wait()
 	}
+	l.code.Store(int64(programStatus(err)))
 	close(prog.ended)
 	for _, p := range pumps {
 		p.finish()
 	}
 	prog.close()
 	var exit *exec.ExitError
-	code := 0
-	switch {
-	case err == nil:
-	case errors.As(err, &exit):
-		code = exit.ExitCode()
-		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			code = 128 + int(ws.Signal())
-		}
-	default:
+	if err != nil && !errors.As(err, &exit) {
 		l.out(FrameStderr).Write([]byte("guest session: " + spec.Argv[0] + ": " + err.Error() + "\n"))
-		code = 126
 	}
-	code = l.end(code, input)
+	code := l.end(programStatus(err), input)
 	l.endMu.Lock()
 	if l.hanging {
 		// endAll began, and it ends the helper once the processes that the
@@ -308,6 +300,24 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 	l.done = true
 	l.endMu.Unlock()
 	return code
+}
+
+// programStatus is the status of a program that ended with err, as a shell
+// gives it: 128 and the number of the signal for a program that a signal
+// ended, and 126 where it did not run.
+func programStatus(err error) int {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return exit.ExitCode()
+	default:
+		return 126
+	}
 }
 
 // sessionLink is the helper's side of the frames of a session.
@@ -335,6 +345,8 @@ type sessionLink struct {
 	// return began.
 	endMu         sync.Mutex
 	hanging, done bool
+	// code is the status of the program once it ended.
+	code atomic.Int64
 }
 
 func newSessionLink(in io.Reader, out io.Writer, spec SessionSpec) *sessionLink {
@@ -445,11 +457,18 @@ func (l *sessionLink) guard(prog *sessionProg) {
 // SIGKILL: the program and what carries the mark.
 func (l *sessionLink) endAll(prog *sessionProg) {
 	l.endMu.Lock()
-	if l.done || prog.hasEnded() {
-		// The program ended before the engine went away: the helper
-		// returns with its status, and its jobs stay.
+	if l.done {
 		l.endMu.Unlock()
 		return
+	}
+	if prog.hasEnded() {
+		// The program ended before the engine went away. Nothing gets a
+		// signal: its jobs stay. The helper returns with the status, or,
+		// where it waits for an engine that is silent or reads nothing,
+		// ends with that status within its bound.
+		l.endMu.Unlock()
+		time.Sleep(sessionEndWait / 4)
+		os.Exit(int(l.code.Load()))
 	}
 	l.hanging = true
 	l.endMu.Unlock()

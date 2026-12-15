@@ -615,3 +615,19 @@ func TestASlowReaderGetsAllThatTheProgramOfATerminalWrote(t *testing.T) {
 		t.Fatalf("the reader got %d bytes and the status %d: %s; want each line and 5", out.Len(), code, miss)
 	}
 }
+
+// Once its program ended, the helper ends within its bound also when the
+// engine goes silent and reads nothing more, with and without a terminal:
+// the engine sends no beat and no FrameExitRead, and keeps its stream open.
+// The helper waited for good.
+func TestAHelperWhoseProgramEndedEndsWhenItsEngineGoesSilent(t *testing.T) {
+	for _, term := range []*TermSize{nil, {Cols: 80, Rows: 24}} {
+		d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "echo hi; exit 3"}, BeatMS: 500, Term: term})
+		if _, _, code := d.untilExit(); code != 3 {
+			t.Fatalf("the status is %d, want 3", code)
+		}
+		if got := statusOf(t, d.waitEnd(4*500*time.Millisecond+sessionEndWait)); got != 3 {
+			t.Fatalf("the helper ended with %d, want the status of its program, 3 (terminal %v)", got, term != nil)
+		}
+	}
+}
