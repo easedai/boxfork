@@ -11,7 +11,8 @@ up to NEAR-END. Then, with "rate", it reads no faster than the rate; with
 receive buffer, so that the program ends while its last lines still wait
 on the way.
 
-Env URL and KEY, as for shell.sh. It prints one line:
+Env URL and KEY, as for shell.sh; for an https URL, SSL_CERT_FILE where the
+authority is not one of the system. It prints one line:
   lines=<got>/<want> lost=<n> last_line=<yes|no> exit=<code> cut=<text>
 Decision 45: what the program wrote before it ended reaches a reader of any
 speed, on each engine.
@@ -20,6 +21,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import struct
 import sys
 import time
@@ -37,10 +39,15 @@ def program(size):
 
 
 def connect(url, key, sandbox, body):
+    """Open the session over HTTP, or over TLS for https: a control service
+    takes TLS. The authority is the one of SSL_CERT_FILE, as for the other
+    clients of the proof."""
     u = urllib.parse.urlparse(url)
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
-    s.connect((u.hostname, u.port or 80))
+    s.connect((u.hostname, u.port or (443 if u.scheme == "https" else 80)))
+    if u.scheme == "https":
+        s = ssl.create_default_context().wrap_socket(s, server_hostname=u.hostname)
     s.sendall((
         "POST /v1/sandboxes/%s/shell HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n"
         "Connection: Upgrade\r\nUpgrade: boxfork-shell\r\nContent-Type: application/json\r\n"
