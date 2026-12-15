@@ -47,7 +47,9 @@ def connect(url, key, sandbox, body):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
     s.connect((u.hostname, u.port or (443 if u.scheme == "https" else 80)))
     if u.scheme == "https":
-        s = ssl.create_default_context().wrap_socket(s, server_hostname=u.hostname)
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        s = ctx.wrap_socket(s, server_hostname=u.hostname)
     s.sendall((
         "POST /v1/sandboxes/%s/shell HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n"
         "Connection: Upgrade\r\nUpgrade: boxfork-shell\r\nContent-Type: application/json\r\n"
