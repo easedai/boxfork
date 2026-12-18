@@ -141,6 +141,19 @@ The CLI tests run the test binary as the `boxfork` command.
 Thus a test gets the real exit status and the real two output streams.
 The daemon on the other side comes from [internal/apitest](../internal/apitest).
 
+The tests in [cmd/boxfork/pty_test.go](../cmd/boxfork/pty_test.go) use a real local pseudo-terminal and a CLI process.
+The program in the sandbox comes from the test engine.
+The signal tests in [cmd/boxfork/run_end_test.go](../cmd/boxfork/run_end_test.go) use the HTTP stub of [run_stub_test.go](../cmd/boxfork/run_stub_test.go).
+
+| Check | What it checks |
+|---|---|
+| `TestAResizeWhileTheSessionOpensReachesTheSandbox` | The HTTP answer waits while the local size changes. The session gets the new size without a later signal. Each size flag keeps its value. |
+| `TestASizeFromAFlagIsNotChangedByTheLocalTerminal` | A real `SIGWINCH` after raw mode sends the new size and keeps each size flag. |
+| `TestARepeatedResizeStillReachesTheSandbox` | A second `SIGWINCH` reaches the session even when the size is the same. |
+| `TestASecondSignalEndsARunWhoseSessionIsStillOpeningAtOnce` | A signal cancels a held session request. The sandbox stays, and a second signal ends the CLI while the final request waits. |
+
+These checks do not run a program in a real engine. [shell.sh](../scripts/proof/shell.sh) is the separate engine check.
+
 ### The Python SDK
 
 [cmd/boxfork-testserver](../cmd/boxfork-testserver) serves the real HTTP API on the test engine.
@@ -164,6 +177,7 @@ The two Python clients have one set of tests:
   - the limit of connections, and the cancellation.
 - [sdk/python/tests/test_env.py](../sdk/python/tests/test_env.py) has the tests of the environments `Env`, `VecEnv`, `AsyncEnv` and `AsyncVecEnv`. They check an episode, a reset and each kind of failure. They check that the steps of a vector overlap, and that nothing stays after `close()`, an error or Ctrl-C.
 - [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
+- [sdk/python/tests/test_relay.py](../sdk/python/tests/test_relay.py) tests that relay with local TCP and TLS connections. It checks cleanup after closed or reset TLS connections. It also checks that cleanup aborts a TLS shutdown when the client does not finish it.
 
 The TypeScript SDK tests use the same test server.
 
@@ -484,7 +498,9 @@ In that mode the daemon makes no container, and `docker` inside the container pr
   Each one must take more flags of `boxfork serve` at its end, because the script adds `--volume`.
 
   No volume of boxfork must be on Docker at the start. The script leaves the daemon as `NEW` makes it.
-- For `two-daemons.sh`: `python3`, `bash`, and the program of this build as `BOXFORK`. The script starts its own daemons on the ports from `PORT` (7171), so a daemon of the machine can run beside them.
+- For `two-daemons.sh`: `python3`, `bash`, and the program of this build as `BOXFORK`.
+  Its daemons use localhost ports from `PORT` (7171).
+  Use a separate, disposable Docker engine. Existing sections use fixed volume names and can write or remove data in volumes with those names.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
   A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
@@ -748,16 +764,26 @@ The script cannot prove these examples:
 
 ### What `two-daemons.sh` proves
 
-The script proves what two daemons on one Docker share and keep apart ([decision 46](decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits)).
+The script checks what two daemons on one Docker share and keep apart ([decision 46](decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits)).
+[PR #201](https://github.com/mvplab-ai/boxfork/pull/201) added the script.
+It starts A before B, and then both run at the same time. It does not synchronize two starts on an empty engine.
 
-| Section | What it proves |
+| Section | What it checks |
 |---|---|
 | Two daemons | A second daemon on the data directory of A does not start. The log of each daemon says one time that a second daemon uses this Docker, with the mark of the other. |
 | A volume of daemon A | The volume has the label `boxfork.daemon` with the mark of A. B lists it and mounts it, as the documentation says. B does not delete it: `409 foreign`, with the mark of A and `docker volume rm`. The file of A stays. |
+| A new default volume of A | A starts with `--volume`. Docker reports A's mark. No container holds the volume when B's delete gets `409 foreign`. Its file keeps the same checksum. A can delete it after a restart without the default. |
 | A volume of 0.4.1 or earlier | Each daemon lists it, and B deletes it, as before. This is the documented limit. |
 | A snapshot and the containers of A | B does not list, start from or delete the snapshot. A restart of B removes no container of A. |
 | A lost state file | Three starts of B without its state file remove none of the 3 containers of its sandboxes. |
 | A state file from a backup | A start that fails leaves the file as the backup, byte for byte, and the sandbox of the backup answers at the next start. |
+
+This script is a separate manual check. `make test` and the current [workflows](../.github/workflows/e2e.yml) do not run it.
+The job `control service with two daemons` uses the test engine and does not replace this Docker check.
+The new default-volume section needs its own recorded run. A script in the tree or passing unit tests do not prove that run.
+
+**Caution:** Use a separate, disposable Docker engine with no data to keep.
+Older sections use fixed volume names. They can change a volume that existed before the script started.
 
 ### When you write a proof script
 
